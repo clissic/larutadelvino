@@ -1,0 +1,529 @@
+generator client {
+  provider     = "prisma-client"
+  output       = "../src/generated/prisma"
+  moduleFormat = "cjs"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ─── Enums ───────────────────────────────────────────────────────────────────
+
+enum TipoUbicacion {
+  BODEGA
+  DEPOSITO
+}
+
+enum TipoPresentacion {
+  BOTELLA
+  TETRA
+  CAJA
+  BIDON
+}
+
+enum PresentacionProducto {
+  BOT_750ML
+  BOT_1L
+  BOT_1_5L
+  BOT_2L
+  PET_3L
+  BIB_5L
+  BIB_10L
+  TETRA_1L
+}
+
+enum EmbalajeProducto {
+  FUNDA_6_UN
+  FUNDA_4_UN
+  UNIDAD
+  CAJA_12_UN
+}
+
+enum BodegaProducto {
+  VUDU
+  VZ
+}
+
+enum UnidadBase {
+  BOTELLA
+  LITRO
+}
+
+enum EstadoCompra {
+  BORRADOR
+  CONFIRMADA
+  RECIBIDA
+  CANCELADA
+}
+
+enum EstadoVenta {
+  BORRADOR
+  CONFIRMADA
+  DESPACHADA
+  ENTREGADA
+  CANCELADA
+}
+
+enum EstadoTransferencia {
+  BORRADOR
+  CONFIRMADA
+  CANCELADA
+}
+
+enum EstadoPago {
+  PENDIENTE
+  PARCIAL
+  PAGADO
+}
+
+enum FormaPagoVenta {
+  CONTADO
+  CUENTA_CORRIENTE
+}
+
+enum MedioPago {
+  EFECTIVO
+  TRANSFERENCIA
+  CHEQUE
+}
+
+enum TipoMovimientoStock {
+  COMPRA
+  VENTA
+  AJUSTE
+  INVENTARIO
+}
+
+enum ReferenciaDocumento {
+  COMPRA
+  VENTA
+  TRANSFERENCIA
+  AJUSTE
+}
+
+enum TerceroTipo {
+  CLIENTE
+  PROVEEDOR
+}
+
+enum TipoMovimientoCuenta {
+  DEBE
+  HABER
+}
+
+enum ConceptoCuentaCorriente {
+  VENTA
+  COBRANZA
+  COMPRA
+  PAGO
+}
+
+enum ReferenciaCuentaCorriente {
+  VENTA
+  COBRANZA
+  COMPRA
+  PAGO_PROVEEDOR
+}
+
+enum RolUsuario {
+  ADMIN
+  VENDEDOR
+  DEPOSITO
+}
+
+// ─── Catálogo ────────────────────────────────────────────────────────────────
+
+model Categoria {
+  id        String    @id @default(uuid()) @db.Uuid
+  nombre    String
+  activo    Boolean   @default(true)
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  productos Producto[]
+
+  @@index([deletedAt])
+}
+
+model Producto {
+  id                 String               @id @default(uuid()) @db.Uuid
+  codigo             String               @unique
+  linea              String
+  sigla              String
+  bodega             BodegaProducto
+  codigoBarra        String?
+  descripcion        String?
+  presentacion       PresentacionProducto
+  embalaje           EmbalajeProducto
+  nombre             String
+  precioCompra       Decimal              @db.Decimal(12, 2)
+  precioVenta        Decimal              @db.Decimal(12, 2)
+  categoriaId        String?              @db.Uuid
+  unidadBase         UnidadBase           @default(BOTELLA)
+  volumenUnidadBase  Decimal              @default(0.75) @db.Decimal(10, 4)
+  activo             Boolean              @default(true)
+  createdAt          DateTime             @default(now())
+  updatedAt          DateTime             @updatedAt
+  deletedAt          DateTime?
+
+  categoria            Categoria?            @relation(fields: [categoriaId], references: [id])
+  presentaciones       Presentacion[]
+  movimientosStock     MovimientoStock[]
+  compraDetalles       CompraDetalle[]
+  ventaDetalles        VentaDetalle[]
+  transferenciaDetalles TransferenciaDetalle[]
+
+  @@index([categoriaId])
+  @@index([deletedAt])
+}
+
+model Presentacion {
+  id                 String           @id @default(uuid()) @db.Uuid
+  productoId           String           @db.Uuid
+  tipo               TipoPresentacion
+  nombre             String
+  cantidadUnidadBase Decimal          @db.Decimal(10, 4)
+  esComprable        Boolean          @default(false)
+  esVendible         Boolean          @default(false)
+  precioReferencia   Decimal?         @db.Decimal(12, 2)
+  activo             Boolean          @default(true)
+  createdAt          DateTime         @default(now())
+  updatedAt          DateTime         @updatedAt
+  deletedAt          DateTime?
+
+  producto              Producto               @relation(fields: [productoId], references: [id])
+  transferenciaDetalles TransferenciaDetalle[]
+
+  @@index([productoId])
+  @@index([deletedAt])
+}
+
+// ─── Ubicaciones y stock ───────────────────────────────────────────────────────
+
+model Ubicacion {
+  id        String        @id @default(uuid()) @db.Uuid
+  nombre    String
+  tipo      TipoUbicacion
+  direccion String?
+  activo    Boolean       @default(true)
+  createdAt DateTime      @default(now())
+  updatedAt DateTime      @updatedAt
+  deletedAt DateTime?
+
+  movimientosStock      MovimientoStock[]
+  comprasDestino        Compra[]
+  ventasOrigen          Venta[]
+  transferenciasOrigen  Transferencia[] @relation("TransferenciaOrigen")
+  transferenciasDestino Transferencia[] @relation("TransferenciaDestino")
+
+  @@index([deletedAt])
+}
+
+model MovimientoStock {
+  id             String              @id @default(uuid()) @db.Uuid
+  fecha          DateTime            @default(now())
+  productoId     String              @db.Uuid
+  ubicacionId    String              @db.Uuid
+  tipo           TipoMovimientoStock
+  cantidad       Decimal             @db.Decimal(12, 4)
+  motivo         String?
+  referenciaId   String?             @db.Uuid
+  createdAt      DateTime            @default(now())
+
+  producto  Producto  @relation(fields: [productoId], references: [id])
+  ubicacion Ubicacion @relation(fields: [ubicacionId], references: [id])
+
+  @@index([productoId, ubicacionId])
+  @@index([tipo])
+  @@index([fecha])
+}
+
+model Transferencia {
+  id                 String              @id @default(uuid()) @db.Uuid
+  numero             String              @unique
+  ubicacionOrigenId  String              @db.Uuid
+  ubicacionDestinoId String              @db.Uuid
+  fecha              DateTime            @db.Date
+  estado             EstadoTransferencia @default(BORRADOR)
+  observaciones      String?
+  createdAt          DateTime            @default(now())
+  updatedAt          DateTime            @updatedAt
+
+  ubicacionOrigen  Ubicacion              @relation("TransferenciaOrigen", fields: [ubicacionOrigenId], references: [id])
+  ubicacionDestino Ubicacion              @relation("TransferenciaDestino", fields: [ubicacionDestinoId], references: [id])
+  detalles         TransferenciaDetalle[]
+
+  @@index([fecha])
+  @@index([estado])
+}
+
+model TransferenciaDetalle {
+  id                    String  @id @default(uuid()) @db.Uuid
+  transferenciaId       String  @db.Uuid
+  productoId            String  @db.Uuid
+  presentacionId        String? @db.Uuid
+  cantidadPresentacion  Decimal @db.Decimal(12, 4)
+  cantidadUnidadBase    Decimal @db.Decimal(12, 4)
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
+
+  transferencia Transferencia @relation(fields: [transferenciaId], references: [id], onDelete: Cascade)
+  producto      Producto      @relation(fields: [productoId], references: [id])
+  presentacion  Presentacion? @relation(fields: [presentacionId], references: [id])
+
+  @@index([transferenciaId])
+}
+
+// ─── Terceros ────────────────────────────────────────────────────────────────
+
+model Cliente {
+  id                    String   @id @default(uuid()) @db.Uuid
+  codigo                String   @unique
+  razonSocial           String
+  nombreFantasia        String?
+  documento             String?
+  telefono              String?
+  email                 String?
+  direccion             String?
+  zona                  String?
+  limiteCredito         Decimal? @db.Decimal(12, 2)
+  saldoCuentaCorriente  Decimal  @default(0) @db.Decimal(12, 2)
+  activo                Boolean  @default(true)
+  observaciones         String?
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
+  deletedAt             DateTime?
+
+  ventas                     Venta[]
+  cobranzas                  Cobranza[]
+  movimientosCuentaCorriente MovimientoCuentaCorriente[]
+
+  @@index([deletedAt])
+  @@index([razonSocial])
+}
+
+model Proveedor {
+  id                    String   @id @default(uuid()) @db.Uuid
+  codigo                String   @unique
+  razonSocial           String
+  contactoNombre        String?
+  telefono              String?
+  email                 String?
+  documento             String?
+  direccion             String?
+  saldoCuentaCorriente  Decimal  @default(0) @db.Decimal(12, 2)
+  activo                Boolean  @default(true)
+  observaciones         String?
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
+  deletedAt             DateTime?
+
+  compras                    Compra[]
+  pagos                      PagoProveedor[]
+  movimientosCuentaCorriente MovimientoCuentaCorriente[]
+
+  @@index([deletedAt])
+  @@index([razonSocial])
+}
+
+// ─── Compras ─────────────────────────────────────────────────────────────────
+
+model Compra {
+  id                  String       @id @default(uuid()) @db.Uuid
+  numero              String       @unique
+  proveedorId         String       @db.Uuid
+  fecha               DateTime     @db.Date
+  fechaRecepcion      DateTime?    @db.Date
+  ubicacionDestinoId  String       @db.Uuid
+  estado              EstadoCompra @default(BORRADOR)
+  subtotal            Decimal      @default(0) @db.Decimal(12, 2)
+  descuento           Decimal      @default(0) @db.Decimal(12, 2)
+  total               Decimal      @default(0) @db.Decimal(12, 2)
+  estadoPago          EstadoPago   @default(PENDIENTE)
+  observaciones       String?
+  createdAt           DateTime     @default(now())
+  updatedAt           DateTime     @updatedAt
+
+  proveedor        Proveedor                 @relation(fields: [proveedorId], references: [id])
+  ubicacionDestino Ubicacion                 @relation(fields: [ubicacionDestinoId], references: [id])
+  detalles         CompraDetalle[]
+  pagosAplicados   PagoProveedorAplicacion[]
+
+  @@index([proveedorId])
+  @@index([fecha])
+  @@index([estado])
+}
+
+model CompraDetalle {
+  id             String   @id @default(uuid()) @db.Uuid
+  compraId       String   @db.Uuid
+  productoId     String   @db.Uuid
+  cantidad       Decimal  @db.Decimal(12, 4)
+  precioUnitario Decimal  @db.Decimal(12, 2)
+  subtotal       Decimal  @db.Decimal(12, 2)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  compra   Compra   @relation(fields: [compraId], references: [id], onDelete: Cascade)
+  producto Producto @relation(fields: [productoId], references: [id])
+
+  @@index([compraId])
+}
+
+model PagoProveedor {
+  id           String    @id @default(uuid()) @db.Uuid
+  numeroRecibo String    @unique
+  proveedorId  String    @db.Uuid
+  fecha        DateTime  @db.Date
+  monto        Decimal   @db.Decimal(12, 2)
+  medioPago    MedioPago
+  observaciones String?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  proveedor  Proveedor                 @relation(fields: [proveedorId], references: [id])
+  aplicaciones PagoProveedorAplicacion[]
+
+  @@index([proveedorId])
+  @@index([fecha])
+}
+
+model PagoProveedorAplicacion {
+  id              String  @id @default(uuid()) @db.Uuid
+  pagoProveedorId String  @db.Uuid
+  compraId        String  @db.Uuid
+  montoAplicado   Decimal @db.Decimal(12, 2)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  pagoProveedor PagoProveedor @relation(fields: [pagoProveedorId], references: [id], onDelete: Cascade)
+  compra        Compra        @relation(fields: [compraId], references: [id])
+
+  @@unique([pagoProveedorId, compraId])
+  @@index([compraId])
+}
+
+// ─── Ventas ──────────────────────────────────────────────────────────────────
+
+model Venta {
+  id                String           @id @default(uuid()) @db.Uuid
+  numero            String           @unique
+  clienteId         String           @db.Uuid
+  fecha             DateTime         @db.Date
+  fechaEntrega      DateTime?        @db.Date
+  ubicacionOrigenId String           @db.Uuid
+  estado            EstadoVenta      @default(BORRADOR)
+  formaPago         FormaPagoVenta?
+  medioPago         MedioPago?
+  subtotal          Decimal          @default(0) @db.Decimal(12, 2)
+  descuento         Decimal          @default(0) @db.Decimal(12, 2)
+  total             Decimal          @default(0) @db.Decimal(12, 2)
+  estadoPago        EstadoPago       @default(PENDIENTE)
+  observaciones     String?
+  createdAt         DateTime         @default(now())
+  updatedAt         DateTime         @updatedAt
+
+  cliente            Cliente              @relation(fields: [clienteId], references: [id])
+  ubicacionOrigen    Ubicacion            @relation(fields: [ubicacionOrigenId], references: [id])
+  detalles           VentaDetalle[]
+  cobranzasAplicadas CobranzaAplicacion[]
+
+  @@index([clienteId])
+  @@index([fecha])
+  @@index([estado])
+  @@index([estadoPago])
+}
+
+model VentaDetalle {
+  id             String   @id @default(uuid()) @db.Uuid
+  ventaId        String   @db.Uuid
+  productoId     String   @db.Uuid
+  cantidad       Decimal  @db.Decimal(12, 4)
+  precioUnitario Decimal  @db.Decimal(12, 2)
+  subtotal       Decimal  @db.Decimal(12, 2)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  venta    Venta    @relation(fields: [ventaId], references: [id], onDelete: Cascade)
+  producto Producto @relation(fields: [productoId], references: [id])
+
+  @@index([ventaId])
+}
+
+// ─── Cobranzas ───────────────────────────────────────────────────────────────
+
+model Cobranza {
+  id           String    @id @default(uuid()) @db.Uuid
+  numeroRecibo String    @unique
+  clienteId    String    @db.Uuid
+  fecha        DateTime  @db.Date
+  montoTotal   Decimal   @db.Decimal(12, 2)
+  medioPago    MedioPago
+  observaciones String?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  cliente      Cliente              @relation(fields: [clienteId], references: [id])
+  aplicaciones CobranzaAplicacion[]
+
+  @@index([clienteId])
+  @@index([fecha])
+}
+
+model CobranzaAplicacion {
+  id            String  @id @default(uuid()) @db.Uuid
+  cobranzaId    String  @db.Uuid
+  ventaId       String  @db.Uuid
+  montoAplicado Decimal @db.Decimal(12, 2)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  cobranza Cobranza @relation(fields: [cobranzaId], references: [id], onDelete: Cascade)
+  venta    Venta    @relation(fields: [ventaId], references: [id])
+
+  @@unique([cobranzaId, ventaId])
+  @@index([ventaId])
+}
+
+// ─── Cuenta corriente ────────────────────────────────────────────────────────
+
+model MovimientoCuentaCorriente {
+  id              String                    @id @default(uuid()) @db.Uuid
+  terceroTipo     TerceroTipo
+  clienteId       String?                   @db.Uuid
+  proveedorId     String?                   @db.Uuid
+  fecha           DateTime                  @default(now())
+  tipoMovimiento  TipoMovimientoCuenta
+  concepto        ConceptoCuentaCorriente
+  referenciaTipo  ReferenciaCuentaCorriente
+  referenciaId    String                    @db.Uuid
+  monto           Decimal                   @db.Decimal(12, 2)
+  saldoResultante Decimal?                  @db.Decimal(12, 2)
+  createdAt       DateTime                  @default(now())
+
+  cliente   Cliente?   @relation(fields: [clienteId], references: [id])
+  proveedor Proveedor? @relation(fields: [proveedorId], references: [id])
+
+  @@index([clienteId])
+  @@index([proveedorId])
+  @@index([referenciaTipo, referenciaId])
+  @@index([fecha])
+}
+
+// ─── Usuarios ────────────────────────────────────────────────────────────────
+
+model Usuario {
+  id        String     @id @default(uuid()) @db.Uuid
+  email     String     @unique
+  password  String
+  nombre    String
+  rol       RolUsuario @default(VENDEDOR)
+  activo    Boolean    @default(true)
+  createdAt DateTime   @default(now())
+  updatedAt DateTime   @updatedAt
+  deletedAt DateTime?
+
+  @@index([deletedAt])
+}

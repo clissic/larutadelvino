@@ -1,0 +1,11 @@
+-- CreateEnum
+CREATE TYPE "UnidadVenta" AS ENUM ('BOTELLA', 'CAJA', 'FUNDA', 'TETRA');
+
+-- AlterTable
+ALTER TABLE "Producto" ADD COLUMN "tipoEnvase" "TipoPresentacion" NOT NULL DEFAULT 'BOTELLA';
+ALTER TABLE "Producto" ADD COLUMN "unidadVenta" "UnidadVenta" NOT NULL DEFAULT 'BOTELLA';
+ALTER TABLE "Producto" ADD COLUMN "precioCompra" DECIMAL(12,2) NOT NULL DEFAULT 0;
+ALTER TABLE "Producto" ADD COLUMN "precioVenta" DECIMAL(12,2) NOT NULL DEFAULT 0;
+
+ALTER TABLE "Producto" ALTER COLUMN "unidadBase" SET DEFAULT 'BOTELLA';
+ALTER TABLE "Producto" ALTER COLUMN "volumenUnidadBase" SET DEFAULT 0.75;
