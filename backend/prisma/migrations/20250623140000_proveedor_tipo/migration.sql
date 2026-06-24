@@ -1,0 +1,5 @@
+CREATE TYPE "TipoProveedor" AS ENUM ('BODEGA', 'BOTELLERO');
+
+ALTER TABLE "Proveedor" ADD COLUMN "tipo" "TipoProveedor" NOT NULL DEFAULT 'BODEGA';
+
+ALTER TABLE "Proveedor" ALTER COLUMN "tipo" DROP DEFAULT;

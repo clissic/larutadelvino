@@ -4,7 +4,7 @@ import {
   IsArray,
   IsDateString,
   IsEnum,
-  IsNotEmpty,
+  IsInt,
   IsNumber,
   IsOptional,
   IsString,
@@ -13,21 +13,25 @@ import {
   ValidateIf,
   ValidateNested,
 } from 'class-validator';
-import { FormaPagoVenta, MedioPago } from '../../generated/prisma/client';
+import { FormaPagoVenta, MedioPago, TipoLineaDetalle } from '../../generated/prisma/client';
 
 export class VentaDetalleDto {
   @IsUUID()
   productoId: string;
 
   @Type(() => Number)
-  @IsNumber({ maxDecimalPlaces: 4 })
-  @Min(0.0001)
+  @IsInt()
+  @Min(1)
   cantidad: number;
 
   @Type(() => Number)
   @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0)
   precioUnitario: number;
+
+  @IsEnum(TipoLineaDetalle)
+  @IsOptional()
+  tipoLinea?: TipoLineaDetalle;
 }
 
 export class CreateVentaDto {
@@ -56,6 +60,12 @@ export class CreateVentaDto {
   @Min(0)
   @IsOptional()
   descuento?: number;
+
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  @IsOptional()
+  descuentoPorcentaje?: number;
 
   @IsString()
   @IsOptional()
@@ -99,6 +109,12 @@ export class UpdateVentaDto {
   @Min(0)
   @IsOptional()
   descuento?: number;
+
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  @IsOptional()
+  descuentoPorcentaje?: number;
 
   @IsString()
   @IsOptional()

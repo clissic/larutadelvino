@@ -5,12 +5,12 @@ import {
   IsNumber,
   IsOptional,
   IsString,
+  IsUUID,
   Min,
 } from 'class-validator';
 import { Type } from 'class-transformer';
 import {
   EmbalajeProducto,
-  BodegaProducto,
   PresentacionProducto,
 } from '../../generated/prisma/client';
 
@@ -27,8 +27,8 @@ export class CreateProductoDto {
   @IsNotEmpty()
   sigla: string;
 
-  @IsEnum(BodegaProducto)
-  bodega: BodegaProducto;
+  @IsUUID()
+  proveedorId: string;
 
   @IsString()
   @IsOptional()
@@ -54,7 +54,16 @@ export class CreateProductoDto {
   @Min(0)
   precioVenta: number;
 
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  @IsOptional()
+  precioDeposito?: number;
+
   @IsBoolean()
   @IsOptional()
   activo?: boolean;
+
+  @IsUUID()
+  categoriaId: string;
 }

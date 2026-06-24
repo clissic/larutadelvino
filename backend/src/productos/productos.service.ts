@@ -1,10 +1,13 @@
 import {
   ConflictException,
+  BadRequestException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { Prisma } from '../generated/prisma/client';
+import { Prisma, TipoProveedor } from '../generated/prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import { CategoriasService } from '../categorias/categorias.service';
+import { isCategoriaBotellas } from '../categorias/categoria.constants';
 import { CreateProductoDto } from './dto/create-producto.dto';
 import { UpdateProductoDto } from './dto/update-producto.dto';
 import {
@@ -15,7 +18,10 @@ import { mapProducto, productoSelect } from './productos.mapper';
 
 @Injectable()
 export class ProductosService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly categoriasService: CategoriasService,
+  ) {}
 
   async findAll() {
     const productos = await this.prisma.producto.findMany({
@@ -42,25 +48,31 @@ export class ProductosService {
 
   async create(dto: CreateProductoDto) {
     await this.ensureCodigoDisponible(dto.codigo);
+    await this.ensureProveedorBodega(dto.proveedorId);
+    await this.categoriasService.ensureCategoriaActiva(dto.categoriaId);
+    await this.validatePrecioDeposito(dto.categoriaId, dto.precioDeposito);
 
     const linea = dto.linea.trim();
     const sigla = dto.sigla.trim();
+    const descripcion = dto.descripcion?.trim() || null;
 
     const producto = await this.prisma.producto.create({
       data: {
         codigo: dto.codigo.trim(),
         linea,
         sigla,
-        bodega: dto.bodega,
+        proveedorId: dto.proveedorId,
         codigoBarra: dto.codigoBarra?.trim() || null,
-        descripcion: dto.descripcion?.trim() || null,
+        descripcion,
         presentacion: dto.presentacion,
         embalaje: dto.embalaje,
-        nombre: buildNombreProducto(linea, sigla),
+        nombre: buildNombreProducto(linea, descripcion, dto.presentacion),
         volumenUnidadBase: volumenLitrosDePresentacion(dto.presentacion),
         precioCompra: dto.precioCompra,
         precioVenta: dto.precioVenta,
+        precioDeposito: dto.precioDeposito ?? null,
         activo: dto.activo ?? true,
+        categoriaId: dto.categoriaId,
       },
       select: productoSelect,
     });
@@ -75,8 +87,30 @@ export class ProductosService {
       await this.ensureCodigoDisponible(dto.codigo, id);
     }
 
+    if (dto.proveedorId) {
+      await this.ensureProveedorBodega(dto.proveedorId);
+    }
+
+    if (dto.categoriaId) {
+      await this.categoriasService.ensureCategoriaActiva(dto.categoriaId);
+    }
+
+    const categoriaId = dto.categoriaId ?? actual.categoriaId;
+    const precioDeposito =
+      dto.precioDeposito !== undefined
+        ? dto.precioDeposito
+        : actual.precioDeposito ?? undefined;
+
+    if (dto.categoriaId !== undefined || dto.precioDeposito !== undefined) {
+      await this.validatePrecioDeposito(categoriaId, precioDeposito);
+    }
+
     const linea = dto.linea !== undefined ? dto.linea.trim() : actual.linea;
     const sigla = dto.sigla !== undefined ? dto.sigla.trim() : actual.sigla;
+    const descripcion =
+      dto.descripcion !== undefined
+        ? dto.descripcion?.trim() || null
+        : actual.descripcion;
     const presentacion = dto.presentacion ?? actual.presentacion;
 
     try {
@@ -86,7 +120,7 @@ export class ProductosService {
           codigo: dto.codigo?.trim(),
           linea: dto.linea !== undefined ? linea : undefined,
           sigla: dto.sigla !== undefined ? sigla : undefined,
-          bodega: dto.bodega,
+          proveedorId: dto.proveedorId,
           codigoBarra:
             dto.codigoBarra !== undefined
               ? dto.codigoBarra?.trim() || null
@@ -97,11 +131,16 @@ export class ProductosService {
               : undefined,
           presentacion: dto.presentacion,
           embalaje: dto.embalaje,
-          nombre: buildNombreProducto(linea, sigla),
+          nombre: buildNombreProducto(linea, descripcion, presentacion),
           volumenUnidadBase: volumenLitrosDePresentacion(presentacion),
           precioCompra: dto.precioCompra,
           precioVenta: dto.precioVenta,
+          precioDeposito:
+            dto.precioDeposito !== undefined
+              ? dto.precioDeposito ?? null
+              : undefined,
           activo: dto.activo,
+          categoriaId: dto.categoriaId,
         },
         select: productoSelect,
       });
@@ -121,6 +160,52 @@ export class ProductosService {
     });
 
     return { message: 'Producto eliminado correctamente' };
+  }
+
+  private async validatePrecioDeposito(
+    categoriaId: string | null,
+    precioDeposito?: number | null,
+  ): Promise<void> {
+    if (!categoriaId) {
+      return;
+    }
+
+    const categoria = await this.prisma.categoria.findFirst({
+      where: { id: categoriaId, deletedAt: null },
+      select: { nombre: true },
+    });
+
+    if (!categoria || !isCategoriaBotellas(categoria.nombre)) {
+      return;
+    }
+
+    if (precioDeposito === undefined || precioDeposito === null) {
+      throw new BadRequestException(
+        'Los productos de categoría Botellas requieren precio de depósito',
+      );
+    }
+  }
+
+  private async ensureProveedorBodega(proveedorId: string): Promise<void> {
+    const proveedor = await this.prisma.proveedor.findFirst({
+      where: { id: proveedorId, deletedAt: null },
+    });
+
+    if (!proveedor) {
+      throw new BadRequestException('El proveedor seleccionado no existe');
+    }
+
+    if (proveedor.tipo !== TipoProveedor.BODEGA) {
+      throw new BadRequestException(
+        'El proveedor seleccionado no es una bodega',
+      );
+    }
+
+    if (!proveedor.activo) {
+      throw new BadRequestException(
+        'El proveedor seleccionado no está activo',
+      );
+    }
   }
 
   private async ensureCodigoDisponible(

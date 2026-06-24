@@ -41,9 +41,15 @@ export const MEDIO_PAGO_OPTIONS = [
   { value: 'CHEQUE' as const, label: 'Cheque' },
 ];
 
+export type TipoLineaDetalle =
+  | 'MERCADERIA'
+  | 'ENVASE_ENTREGADO'
+  | 'ENVASE_RECIBIDO';
+
 export interface VentaDetalle {
   id?: string;
   productoId: string;
+  tipoLinea?: TipoLineaDetalle;
   productoCodigo?: string;
   productoNombre?: string;
   unidadBase?: string;
@@ -58,6 +64,7 @@ export interface Venta {
   clienteId: string;
   clienteCodigo: string;
   clienteNombre: string;
+  clienteNombreComercial: string | null;
   fecha: string;
   fechaEntrega: string | null;
   ubicacionOrigenId: string;
@@ -65,8 +72,11 @@ export interface Venta {
   estado: EstadoVenta;
   formaPago: FormaPagoVenta | null;
   medioPago: MedioPago | null;
+  subtotalMercaderia?: number;
+  creditoEnvases?: number;
   subtotal: number;
   descuento: number;
+  descuentoPorcentaje: number;
   total: number;
   estadoPago: EstadoPago;
   observaciones: string | null;
@@ -79,6 +89,7 @@ export interface VentaDetallePayload {
   productoId: string;
   cantidad: number;
   precioUnitario: number;
+  tipoLinea?: TipoLineaDetalle;
 }
 
 export interface VentaPayload {
@@ -89,6 +100,7 @@ export interface VentaPayload {
   formaPago: FormaPagoVenta;
   medioPago?: MedioPago;
   descuento?: number;
+  descuentoPorcentaje?: number;
   observaciones?: string;
   detalles: VentaDetallePayload[];
 }

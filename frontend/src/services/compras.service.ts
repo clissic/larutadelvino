@@ -31,6 +31,10 @@ export const comprasService = {
     return api.post<Compra>(`/compras/${id}/cancelar`, {});
   },
 
+  remove(id: string): Promise<{ message: string }> {
+    return api.delete<{ message: string }>(`/compras/${id}`);
+  },
+
   listProveedores(): Promise<ProveedorOption[]> {
     return api.get<ProveedorOption[]>('/compras/proveedores');
   },

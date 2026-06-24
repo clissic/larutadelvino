@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import { PrismaPg } from '@prisma/adapter-pg';
-import { PrismaClient, RolUsuario, TipoUbicacion } from '../src/generated/prisma/client';
+import { PrismaClient, RolUsuario, TipoProveedor, TipoUbicacion } from '../src/generated/prisma/client';
+import { CATEGORIAS_PRODUCTO } from '../src/categorias/categoria.constants';
 import * as bcrypt from 'bcrypt';
 
 const connectionString = process.env.DATABASE_URL;
@@ -12,23 +13,62 @@ if (!connectionString) {
 const adapter = new PrismaPg({ connectionString });
 const prisma = new PrismaClient({ adapter });
 
+const UBICACIONES_RETIRADAS = [
+  'Bodega Norte',
+  'Bodega Sur',
+  'Depósito Central',
+  'Fray Bentos',
+] as const;
+
 const UBICACIONES_SEED = [
   {
-    nombre: 'Bodega Norte',
-    tipo: TipoUbicacion.BODEGA,
-    direccion: 'Ruta 40 km 12',
-  },
-  {
-    nombre: 'Bodega Sur',
-    tipo: TipoUbicacion.BODEGA,
-    direccion: 'Av. San Martín 450',
-  },
-  {
-    nombre: 'Depósito Central',
+    nombre: 'Paysandú',
     tipo: TipoUbicacion.DEPOSITO,
-    direccion: 'Parque Industrial Lote 8',
+    direccion: 'Paysandú, Uruguay',
   },
 ] as const;
+
+async function migrateLegacyUbicacionesToPaysandu(): Promise<void> {
+  const paysandu = await prisma.ubicacion.findFirst({
+    where: { nombre: 'Paysandú', deletedAt: null },
+  });
+
+  if (!paysandu) {
+    return;
+  }
+
+  const legacyUbicaciones = await prisma.ubicacion.findMany({
+    where: { nombre: { in: [...UBICACIONES_RETIRADAS] } },
+    select: { id: true, nombre: true },
+  });
+
+  if (legacyUbicaciones.length === 0) {
+    return;
+  }
+
+  const legacyIds = legacyUbicaciones.map((ubicacion) => ubicacion.id);
+
+  const compras = await prisma.compra.updateMany({
+    where: { ubicacionDestinoId: { in: legacyIds } },
+    data: { ubicacionDestinoId: paysandu.id },
+  });
+
+  const ventas = await prisma.venta.updateMany({
+    where: { ubicacionOrigenId: { in: legacyIds } },
+    data: { ubicacionOrigenId: paysandu.id },
+  });
+
+  const movimientos = await prisma.movimientoStock.updateMany({
+    where: { ubicacionId: { in: legacyIds } },
+    data: { ubicacionId: paysandu.id },
+  });
+
+  if (compras.count > 0 || ventas.count > 0 || movimientos.count > 0) {
+    console.log(
+      `  ✓ Datos migrados a Paysandú: ${compras.count} compra(s), ${ventas.count} venta(s), ${movimientos.count} movimiento(s) de stock`,
+    );
+  }
+}
 
 async function seedUbicaciones(): Promise<void> {
   for (const ubicacion of UBICACIONES_SEED) {
@@ -43,6 +83,22 @@ async function seedUbicaciones(): Promise<void> {
 
     await prisma.ubicacion.create({ data: ubicacion });
     console.log(`  ✓ Ubicación creada: ${ubicacion.nombre}`);
+  }
+
+  await migrateLegacyUbicacionesToPaysandu();
+
+  for (const nombre of UBICACIONES_RETIRADAS) {
+    const legacy = await prisma.ubicacion.findFirst({
+      where: { nombre, deletedAt: null },
+    });
+
+    if (legacy) {
+      await prisma.ubicacion.update({
+        where: { id: legacy.id },
+        data: { activo: false, deletedAt: new Date() },
+      });
+      console.log(`  · Ubicación retirada: ${nombre}`);
+    }
   }
 }
 
@@ -90,6 +146,7 @@ async function seedProveedor(): Promise<void> {
     data: {
       codigo,
       razonSocial: 'Bodega San Juan S.A.',
+      tipo: TipoProveedor.BODEGA,
       contactoNombre: 'Carlos Méndez',
       telefono: '2644-123456',
       email: 'ventas@bodegasanjuan.com',
@@ -100,6 +157,24 @@ async function seedProveedor(): Promise<void> {
   console.log('  ✓ Proveedor creado: Bodega San Juan S.A.');
 }
 
+async function seedCategorias(): Promise<void> {
+  for (const nombre of CATEGORIAS_PRODUCTO) {
+    const existente = await prisma.categoria.findFirst({
+      where: { nombre, deletedAt: null },
+    });
+
+    if (existente) {
+      console.log(`  · Categoría ya existe: ${nombre}`);
+      continue;
+    }
+
+    await prisma.categoria.create({
+      data: { nombre, activo: true },
+    });
+    console.log(`  ✓ Categoría creada: ${nombre}`);
+  }
+}
+
 async function main(): Promise<void> {
   console.log('Iniciando seed...\n');
 
@@ -108,6 +183,9 @@ async function main(): Promise<void> {
 
   console.log('\nProveedor:');
   await seedProveedor();
+
+  console.log('\nCategorías:');
+  await seedCategorias();
 
   console.log('\nUsuario administrador:');
   await seedAdmin();

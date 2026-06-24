@@ -9,12 +9,17 @@ import {
   type Producto,
   type ProductoPayload,
 } from '../services/productos.service';
+import { categoriasService, type Categoria } from '../services/categorias.service';
+import { proveedoresService, type Proveedor } from '../services/proveedores.service';
+import { formatNombreProducto } from '../types/producto';
 
 export function ProductosPage() {
   const { user } = useAuth();
   const canEdit = user?.rol === 'ADMIN' || user?.rol === 'DEPOSITO';
 
   const [productos, setProductos] = useState<Producto[]>([]);
+  const [bodegas, setBodegas] = useState<Proveedor[]>([]);
+  const [categorias, setCategorias] = useState<Categoria[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
@@ -28,8 +33,16 @@ export function ProductosPage() {
     setError(null);
 
     try {
-      const data = await productosService.list();
-      setProductos(data);
+      const [productosData, proveedoresData, categoriasData] = await Promise.all([
+        productosService.list(),
+        proveedoresService.list(),
+        categoriasService.list(),
+      ]);
+      setProductos(productosData);
+      setCategorias(categoriasData);
+      setBodegas(
+        proveedoresData.filter((p) => p.tipo === 'BODEGA' && p.activo),
+      );
     } catch (err) {
       setError(
         err instanceof ApiError ? err.message : 'No se pudieron cargar los productos',
@@ -39,16 +52,33 @@ export function ProductosPage() {
     }
   }, []);
 
+  const loadFormData = useCallback(async () => {
+    try {
+      const [proveedoresData, categoriasData] = await Promise.all([
+        proveedoresService.list(),
+        categoriasService.list(),
+      ]);
+      setBodegas(
+        proveedoresData.filter((p) => p.tipo === 'BODEGA' && p.activo),
+      );
+      setCategorias(categoriasData);
+    } catch {
+      // Si falla, se mantiene la lista previa.
+    }
+  }, []);
+
   useEffect(() => {
     void loadProductos();
   }, [loadProductos]);
 
   function openCreate() {
+    void loadFormData();
     setSelected(null);
     setModalOpen(true);
   }
 
   function openEdit(producto: Producto) {
+    void loadFormData();
     setSelected(producto);
     setModalOpen(true);
   }
@@ -132,6 +162,8 @@ export function ProductosPage() {
       <ProductoFormModal
         show={modalOpen}
         producto={selected}
+        bodegas={bodegas}
+        categorias={categorias}
         saving={saving}
         onClose={() => {
           if (!saving) {
@@ -158,7 +190,7 @@ export function ProductosPage() {
                 </div>
                 <div className="modal-body">
                   ¿Confirmás la eliminación de{' '}
-                  <strong>{deleteTarget.nombre}</strong>? Esta acción es un
+                  <strong>{formatNombreProducto(deleteTarget)}</strong>? Esta acción es un
                   borrado lógico.
                 </div>
                 <div className="modal-footer">

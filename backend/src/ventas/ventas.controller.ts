@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   Param,
   ParseUUIDPipe,
@@ -49,6 +50,12 @@ export class VentasController {
     @Body() dto: UpdateVentaDto,
   ) {
     return this.ventasService.update(id, dto);
+  }
+
+  @Roles(RolUsuario.ADMIN, RolUsuario.VENDEDOR)
+  @Delete(':id')
+  remove(@Param('id', ParseUUIDPipe) id: string) {
+    return this.ventasService.remove(id);
   }
 
   @Roles(RolUsuario.ADMIN, RolUsuario.VENDEDOR)

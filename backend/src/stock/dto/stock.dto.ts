@@ -1,12 +1,13 @@
 import {
   IsDateString,
   IsEnum,
+  IsInt,
   IsNotEmpty,
-  IsNumber,
   IsOptional,
   IsString,
   IsUUID,
   Min,
+  NotEquals,
   ValidateIf,
 } from 'class-validator';
 import { Type } from 'class-transformer';
@@ -26,22 +27,30 @@ export class CreateMovimientoStockDto {
     (dto: CreateMovimientoStockDto) => dto.tipo !== TipoMovimientoStock.INVENTARIO,
   )
   @Type(() => Number)
-  @IsNumber({ maxDecimalPlaces: 4 })
+  @IsInt()
   @ValidateIf(
     (dto: CreateMovimientoStockDto) =>
       dto.tipo === TipoMovimientoStock.COMPRA ||
       dto.tipo === TipoMovimientoStock.VENTA,
   )
-  @Min(0.0001, { message: 'La cantidad debe ser mayor a cero' })
+  @Min(1, { message: 'La cantidad debe ser mayor a cero' })
+  @ValidateIf(
+    (dto: CreateMovimientoStockDto) => dto.tipo === TipoMovimientoStock.AJUSTE,
+  )
+  @NotEquals(0, { message: 'El ajuste debe tener una cantidad distinta de cero' })
   cantidad?: number;
 
-  @ValidateIf((dto: CreateMovimientoStockDto) => dto.tipo === TipoMovimientoStock.INVENTARIO)
+  @ValidateIf(
+    (dto: CreateMovimientoStockDto) => dto.tipo === TipoMovimientoStock.INVENTARIO,
+  )
   @Type(() => Number)
-  @IsNumber({ maxDecimalPlaces: 4 })
+  @IsInt()
   @Min(0)
   cantidadContada?: number;
 
-  @ValidateIf((dto: CreateMovimientoStockDto) => dto.tipo === TipoMovimientoStock.AJUSTE)
+  @ValidateIf(
+    (dto: CreateMovimientoStockDto) => dto.tipo === TipoMovimientoStock.AJUSTE,
+  )
   @IsString()
   @IsNotEmpty()
   motivo?: string;

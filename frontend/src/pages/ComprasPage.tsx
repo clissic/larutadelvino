@@ -6,6 +6,7 @@ import { useAuth } from '../context/AuthContext';
 import { ApiError } from '../services/api';
 import { comprasService } from '../services/compras.service';
 import type { Compra } from '../types/compra';
+import { formatMoneda } from '../types/compra';
 
 export function ComprasPage() {
   const { user } = useAuth();
@@ -14,6 +15,8 @@ export function ComprasPage() {
   const [compras, setCompras] = useState<Compra[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<Compra | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   const loadCompras = useCallback(async () => {
     setLoading(true);
@@ -34,6 +37,27 @@ export function ComprasPage() {
   useEffect(() => {
     void loadCompras();
   }, [loadCompras]);
+
+  async function confirmDelete() {
+    if (!deleteTarget) {
+      return;
+    }
+
+    setDeleting(true);
+    setError(null);
+
+    try {
+      await comprasService.remove(deleteTarget.id);
+      setDeleteTarget(null);
+      await loadCompras();
+    } catch (err) {
+      setError(
+        err instanceof ApiError ? err.message : 'No se pudo eliminar la compra',
+      );
+    } finally {
+      setDeleting(false);
+    }
+  }
 
   return (
     <>
@@ -62,8 +86,57 @@ export function ComprasPage() {
           </div>
         </div>
       ) : (
-        <ComprasTable compras={compras} canEdit={canEdit} />
+        <ComprasTable
+          compras={compras}
+          canEdit={canEdit}
+          onDelete={setDeleteTarget}
+        />
       )}
+
+      {deleteTarget ? (
+        <>
+          <div className="modal fade show d-block" tabIndex={-1} role="dialog">
+            <div className="modal-dialog">
+              <div className="modal-content">
+                <div className="modal-header">
+                  <h2 className="modal-title h5">Eliminar compra</h2>
+                  <button
+                    type="button"
+                    className="btn-close"
+                    onClick={() => setDeleteTarget(null)}
+                    disabled={deleting}
+                  />
+                </div>
+                <div className="modal-body">
+                  ¿Confirmás la eliminación del borrador{' '}
+                  <strong>{deleteTarget.numero}</strong> (
+                  {formatMoneda(deleteTarget.total)})? Esta acción no se puede
+                  deshacer.
+                </div>
+                <div className="modal-footer">
+                  <button
+                    type="button"
+                    className="btn btn-outline-secondary"
+                    onClick={() => setDeleteTarget(null)}
+                    disabled={deleting}
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-danger"
+                    onClick={() => void confirmDelete()}
+                    disabled={deleting}
+                  >
+                    {deleting ? 'Eliminando...' : 'Eliminar'}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div className="modal-backdrop fade show" />
+        </>
+      ) : null}
     </>
   );
 }

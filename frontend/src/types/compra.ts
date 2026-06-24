@@ -14,9 +14,15 @@ export const ESTADO_COMPRA_BADGE: Record<EstadoCompra, string> = {
   CANCELADA: 'text-bg-danger',
 };
 
+export type TipoLineaDetalle =
+  | 'MERCADERIA'
+  | 'ENVASE_ENTREGADO'
+  | 'ENVASE_RECIBIDO';
+
 export interface CompraDetalle {
   id?: string;
   productoId: string;
+  tipoLinea?: TipoLineaDetalle;
   productoCodigo?: string;
   productoNombre?: string;
   unidadBase?: string;
@@ -36,8 +42,11 @@ export interface Compra {
   ubicacionDestinoId: string;
   ubicacionDestinoNombre: string;
   estado: EstadoCompra;
+  subtotalMercaderia?: number;
+  creditoEnvases?: number;
   subtotal: number;
   descuento: number;
+  descuentoPorcentaje: number;
   total: number;
   estadoPago: string;
   observaciones: string | null;
@@ -50,6 +59,7 @@ export interface CompraDetallePayload {
   productoId: string;
   cantidad: number;
   precioUnitario: number;
+  tipoLinea?: TipoLineaDetalle;
 }
 
 export interface CompraPayload {
@@ -57,6 +67,7 @@ export interface CompraPayload {
   ubicacionDestinoId: string;
   fecha: string;
   descuento?: number;
+  descuentoPorcentaje?: number;
   observaciones?: string;
   detalles: CompraDetallePayload[];
 }

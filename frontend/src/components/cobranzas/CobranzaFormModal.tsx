@@ -120,8 +120,9 @@ export function CobranzaFormModal({
   }
 
   return (
-    <div className="modal show d-block" tabIndex={-1} role="dialog">
-      <div className="modal-dialog modal-lg modal-dialog-scrollable">
+    <>
+      <div className="modal fade show d-block" tabIndex={-1} role="dialog">
+        <div className="modal-dialog modal-lg modal-dialog-scrollable">
         <div className="modal-content">
           <form onSubmit={(e) => void handleSubmit(e)}>
             <div className="modal-header">
@@ -183,7 +184,7 @@ export function CobranzaFormModal({
 
                 <div className="col-md-4">
                   <label className="form-label">Monto total</label>
-                  <div className="form-control bg-light fw-semibold">
+                  <div className="form-control bg-body-secondary text-body fw-semibold">
                     {formatMoneda(montoTotal)}
                   </div>
                 </div>
@@ -203,7 +204,7 @@ export function CobranzaFormModal({
               </div>
 
               <div className="d-flex justify-content-between align-items-center mb-2">
-                <span className="fw-semibold">Aplicar a ventas</span>
+                <span className="fw-semibold text-body">Aplicar a ventas</span>
                 {aplicaciones.length > 0 ? (
                   <button
                     type="button"
@@ -219,9 +220,10 @@ export function CobranzaFormModal({
               {aplicaciones.length === 0 ? (
                 <p className="text-muted">No hay ventas pendientes para cobrar.</p>
               ) : (
-                <div className="table-responsive">
-                  <table className="table table-sm align-middle">
-                    <thead className="table-light">
+                <div className="card border-0 app-data-table-card">
+                  <div className="table-responsive">
+                  <table className="table table-sm align-middle mb-0 text-body">
+                    <thead>
                       <tr>
                         <th style={{ width: 40 }} />
                         <th>Venta</th>
@@ -279,6 +281,7 @@ export function CobranzaFormModal({
                     </tbody>
                   </table>
                 </div>
+                </div>
               )}
             </div>
 
@@ -304,7 +307,8 @@ export function CobranzaFormModal({
           </form>
         </div>
       </div>
-      <div className="modal-backdrop show" />
-    </div>
+      </div>
+      <div className="modal-backdrop fade show" />
+    </>
   );
 }

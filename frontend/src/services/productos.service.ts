@@ -1,12 +1,13 @@
 import { api } from './api';
-import type { BodegaProducto, EmbalajeProducto, PresentacionProducto } from '../types/producto';
+import type { EmbalajeProducto, PresentacionProducto } from '../types/producto';
 
 export interface Producto {
   id: string;
   codigo: string;
   linea: string;
   sigla: string;
-  bodega: BodegaProducto;
+  proveedorId: string;
+  proveedorNombre: string;
   codigoBarra: string | null;
   descripcion: string | null;
   presentacion: PresentacionProducto;
@@ -14,7 +15,10 @@ export interface Producto {
   nombre: string;
   precioCompra: number;
   precioVenta: number;
+  precioDeposito: number | null;
   activo: boolean;
+  categoriaId: string | null;
+  categoriaNombre: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -23,14 +27,16 @@ export interface ProductoPayload {
   codigo: string;
   linea: string;
   sigla: string;
-  bodega: BodegaProducto;
+  proveedorId: string;
   codigoBarra?: string;
   descripcion?: string;
   presentacion: PresentacionProducto;
   embalaje: EmbalajeProducto;
   precioCompra: number;
   precioVenta: number;
+  precioDeposito?: number;
   activo?: boolean;
+  categoriaId: string;
 }
 
 export const productosService = {

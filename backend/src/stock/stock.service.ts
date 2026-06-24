@@ -11,7 +11,7 @@ import {
   MovimientosQueryDto,
   StockQueryDto,
 } from './dto/stock.dto';
-import { mapMovimiento, movimientoSelect } from './stock.mapper';
+import { mapMovimiento, movimientoSelect, labelTipoProveedor } from './stock.mapper';
 
 @Injectable()
 export class StockService {
@@ -36,7 +36,15 @@ export class StockService {
     const [productos, ubicaciones] = await Promise.all([
       this.prisma.producto.findMany({
         where: { id: { in: productoIds }, deletedAt: null },
-        select: { id: true, codigo: true, nombre: true, unidadBase: true },
+        select: {
+          id: true,
+          codigo: true,
+          linea: true,
+          descripcion: true,
+          presentacion: true,
+          unidadBase: true,
+          categoria: { select: { nombre: true } },
+        },
       }),
       this.prisma.ubicacion.findMany({
         where: { id: { in: ubicacionIds }, deletedAt: null },
@@ -60,15 +68,28 @@ export class StockService {
           productoId: item.productoId,
           ubicacionId: item.ubicacionId,
           productoCodigo: producto.codigo,
-          productoNombre: producto.nombre,
+          linea: producto.linea,
+          descripcion: producto.descripcion,
+          presentacion: producto.presentacion,
           unidadBase: producto.unidadBase,
+          categoriaNombre: producto.categoria?.nombre ?? null,
           ubicacionNombre: ubicacion.nombre,
           ubicacionTipo: ubicacion.tipo,
           cantidad: Number(item._sum.cantidad ?? 0),
         };
       })
-      .filter((item): item is NonNullable<typeof item> => item !== null)
-      .sort((a, b) => a.productoNombre.localeCompare(b.productoNombre));
+      .filter(
+        (item): item is NonNullable<typeof item> =>
+          item !== null && item.cantidad > 0,
+      )
+      .sort((a, b) => {
+        const byLinea = a.linea.localeCompare(b.linea);
+        if (byLinea !== 0) {
+          return byLinea;
+        }
+
+        return (a.descripcion ?? '').localeCompare(b.descripcion ?? '');
+      });
   }
 
   async listMovimientos(query: MovimientosQueryDto) {
@@ -80,7 +101,84 @@ export class StockService {
       orderBy: [{ fecha: 'desc' }, { createdAt: 'desc' }],
     });
 
-    return movimientos.map(mapMovimiento);
+    const ventaIds = [
+      ...new Set(
+        movimientos
+          .filter(
+            (movimiento) =>
+              movimiento.tipo === TipoMovimientoStock.VENTA &&
+              movimiento.referenciaId,
+          )
+          .map((movimiento) => movimiento.referenciaId as string),
+      ),
+    ];
+
+    const compraIds = [
+      ...new Set(
+        movimientos
+          .filter(
+            (movimiento) =>
+              movimiento.tipo === TipoMovimientoStock.COMPRA &&
+              movimiento.referenciaId,
+          )
+          .map((movimiento) => movimiento.referenciaId as string),
+      ),
+    ];
+
+    const [ventas, compras] = await Promise.all([
+      ventaIds.length > 0
+        ? this.prisma.venta.findMany({
+            where: { id: { in: ventaIds } },
+            select: {
+              id: true,
+              cliente: {
+                select: { razonSocial: true, nombreFantasia: true },
+              },
+            },
+          })
+        : Promise.resolve([]),
+      compraIds.length > 0
+        ? this.prisma.compra.findMany({
+            where: { id: { in: compraIds } },
+            select: {
+              id: true,
+              proveedor: {
+                select: { razonSocial: true, tipo: true },
+              },
+            },
+          })
+        : Promise.resolve([]),
+    ]);
+
+    const contrapartePorReferencia = new Map<
+      string,
+      { razonSocial: string; detalle: string | null }
+    >();
+
+    for (const venta of ventas) {
+      contrapartePorReferencia.set(venta.id, {
+        razonSocial: venta.cliente.razonSocial,
+        detalle: venta.cliente.nombreFantasia,
+      });
+    }
+
+    for (const compra of compras) {
+      contrapartePorReferencia.set(compra.id, {
+        razonSocial: compra.proveedor.razonSocial,
+        detalle: labelTipoProveedor(compra.proveedor.tipo),
+      });
+    }
+
+    return movimientos.map((movimiento) => {
+      const contraparte =
+        (movimiento.tipo === TipoMovimientoStock.VENTA ||
+          movimiento.tipo === TipoMovimientoStock.COMPRA) &&
+        movimiento.referenciaId
+          ? (contrapartePorReferencia.get(movimiento.referenciaId) ?? null)
+          : null;
+
+      return mapMovimiento(movimiento, contraparte);
+    });
   }
 
   async listUbicaciones() {

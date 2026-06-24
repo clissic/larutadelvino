@@ -7,9 +7,15 @@ import {
 import {
   EstadoCompra,
   Prisma,
+  TipoLineaDetalle,
   TipoMovimientoStock,
 } from '../generated/prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import {
+  calcularTotalesDocumento,
+  cantidadMovimientoCompra,
+} from '../common/detalle-linea.utils';
+import { validateDetallesCompra } from '../common/detalle-linea.validation';
 import { compraSelect, mapCompra } from './compras.mapper';
 import {
   CompraDetalleDto,
@@ -48,7 +54,11 @@ export class ComprasService {
     await this.ensureUbicacion(dto.ubicacionDestinoId);
     await this.ensureProductos(dto.detalles);
 
-    const totales = this.calcularTotales(dto.detalles, dto.descuento ?? 0);
+    const totales = this.calcularTotales(
+      dto.detalles,
+      dto.descuento ?? 0,
+      dto.descuentoPorcentaje ?? 0,
+    );
     const numero = await this.generateNumero();
 
     const compra = await this.prisma.compra.create({
@@ -60,6 +70,7 @@ export class ComprasService {
         estado: EstadoCompra.BORRADOR,
         subtotal: totales.subtotal,
         descuento: totales.descuento,
+        descuentoPorcentaje: totales.descuentoPorcentaje,
         total: totales.total,
         observaciones: dto.observaciones?.trim() || null,
         detalles: {
@@ -92,13 +103,20 @@ export class ComprasService {
     }
 
     const descuento = dto.descuento ?? compra.descuento;
+    const descuentoPorcentaje =
+      dto.descuentoPorcentaje ?? compra.descuentoPorcentaje;
     const detalles = dto.detalles ?? compra.detalles.map((d) => ({
       productoId: d.productoId,
       cantidad: d.cantidad,
       precioUnitario: d.precioUnitario,
+      tipoLinea: d.tipoLinea,
     }));
 
-    const totales = this.calcularTotales(detalles, descuento);
+    const totales = this.calcularTotales(
+      detalles,
+      descuento,
+      descuentoPorcentaje,
+    );
 
     const updated = await this.prisma.$transaction(async (tx) => {
       if (dto.detalles) {
@@ -113,6 +131,7 @@ export class ComprasService {
           fecha: dto.fecha ? new Date(dto.fecha) : undefined,
           subtotal: totales.subtotal,
           descuento: totales.descuento,
+          descuentoPorcentaje: totales.descuentoPorcentaje,
           total: totales.total,
           observaciones:
             dto.observaciones !== undefined
@@ -146,6 +165,17 @@ export class ComprasService {
       );
     }
 
+    await this.ensureStockEnvasesEntregados(
+      compra.ubicacionDestinoId,
+      compra.detalles
+        .filter((d) => d.tipoLinea === TipoLineaDetalle.ENVASE_ENTREGADO)
+        .map((d) => ({
+          productoId: d.productoId,
+          cantidad: d.cantidad,
+          productoNombre: d.productoNombre,
+        })),
+    );
+
     const confirmada = await this.prisma.$transaction(async (tx) => {
       const compraDb = await tx.compra.update({
         where: { id },
@@ -157,22 +187,30 @@ export class ComprasService {
       });
 
       for (const detalle of compraDb.detalles) {
+        const factor = cantidadMovimientoCompra(detalle.tipoLinea);
+        const cantidadMovimiento =
+          factor === 1
+            ? detalle.cantidad
+            : detalle.cantidad.mul(-1);
+
         await tx.movimientoStock.create({
           data: {
             productoId: detalle.productoId,
             ubicacionId: compraDb.ubicacionDestinoId,
             tipo: TipoMovimientoStock.COMPRA,
-            cantidad: detalle.cantidad,
+            cantidad: cantidadMovimiento,
             referenciaId: compraDb.id,
             motivo: `Compra ${compraDb.numero}`,
             fecha: compraDb.fechaRecepcion ?? new Date(),
           },
         });
 
-        await tx.producto.update({
-          where: { id: detalle.productoId },
-          data: { precioCompra: detalle.precioUnitario },
-        });
+        if (detalle.tipoLinea === TipoLineaDetalle.MERCADERIA) {
+          await tx.producto.update({
+            where: { id: detalle.productoId },
+            data: { precioCompra: detalle.precioUnitario },
+          });
+        }
       }
 
       return compraDb;
@@ -197,6 +235,18 @@ export class ComprasService {
     return mapCompra(cancelada);
   }
 
+  async remove(id: string) {
+    const compra = await this.findOne(id);
+
+    if (compra.estado !== EstadoCompra.BORRADOR) {
+      throw new ConflictException('Solo se pueden eliminar compras en borrador');
+    }
+
+    await this.prisma.compra.delete({ where: { id } });
+
+    return { message: 'Compra eliminada correctamente' };
+  }
+
   async listProveedores() {
     return this.prisma.proveedor.findMany({
       where: { deletedAt: null, activo: true },
@@ -215,29 +265,10 @@ export class ComprasService {
 
   private calcularTotales(
     detalles: CompraDetalleDto[],
-    descuento: number,
+    descuentoMonto: number,
+    descuentoPorcentaje: number,
   ) {
-    const lineas = detalles.map((detalle) => {
-      const subtotal = detalle.cantidad * detalle.precioUnitario;
-
-      return {
-        productoId: detalle.productoId,
-        cantidad: detalle.cantidad,
-        precioUnitario: detalle.precioUnitario,
-        subtotal,
-      };
-    });
-
-    const subtotal = lineas.reduce((acc, linea) => acc + linea.subtotal, 0);
-    const descuentoValido = Math.min(descuento, subtotal);
-    const total = subtotal - descuentoValido;
-
-    return {
-      lineas,
-      subtotal,
-      descuento: descuentoValido,
-      total,
-    };
+    return calcularTotalesDocumento(detalles, descuentoMonto, descuentoPorcentaje);
   }
 
   private async generateNumero(): Promise<string> {
@@ -270,11 +301,49 @@ export class ComprasService {
 
     const productos = await this.prisma.producto.findMany({
       where: { id: { in: ids }, deletedAt: null, activo: true },
-      select: { id: true },
+      select: {
+        id: true,
+        categoria: { select: { nombre: true } },
+      },
     });
 
     if (productos.length !== ids.length) {
       throw new BadRequestException('Uno o más productos no son válidos');
+    }
+
+    validateDetallesCompra(
+      detalles,
+      productos.map((p) => ({
+        id: p.id,
+        categoriaNombre: p.categoria?.nombre ?? null,
+      })),
+    );
+  }
+
+  private async ensureStockEnvasesEntregados(
+    ubicacionId: string,
+    detalles: Array<{
+      productoId: string;
+      cantidad: number;
+      productoNombre: string;
+    }>,
+  ): Promise<void> {
+    for (const detalle of detalles) {
+      const result = await this.prisma.movimientoStock.aggregate({
+        where: {
+          productoId: detalle.productoId,
+          ubicacionId,
+        },
+        _sum: { cantidad: true },
+      });
+
+      const disponible = Number(result._sum.cantidad ?? 0);
+
+      if (disponible < detalle.cantidad) {
+        throw new ConflictException(
+          `Stock insuficiente de envases para "${detalle.productoNombre}". Disponible: ${disponible}`,
+        );
+      }
     }
   }
 }

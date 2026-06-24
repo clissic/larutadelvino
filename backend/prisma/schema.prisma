@@ -40,9 +40,9 @@ enum EmbalajeProducto {
   CAJA_12_UN
 }
 
-enum BodegaProducto {
-  VUDU
-  VZ
+enum TipoProveedor {
+  BODEGA
+  BOTELLERO
 }
 
 enum UnidadBase {
@@ -132,6 +132,12 @@ enum RolUsuario {
   DEPOSITO
 }
 
+enum TipoLineaDetalle {
+  MERCADERIA
+  ENVASE_ENTREGADO
+  ENVASE_RECIBIDO
+}
+
 // ─── Catálogo ────────────────────────────────────────────────────────────────
 
 model Categoria {
@@ -152,7 +158,7 @@ model Producto {
   codigo             String               @unique
   linea              String
   sigla              String
-  bodega             BodegaProducto
+  proveedorId        String               @db.Uuid
   codigoBarra        String?
   descripcion        String?
   presentacion       PresentacionProducto
@@ -160,6 +166,7 @@ model Producto {
   nombre             String
   precioCompra       Decimal              @db.Decimal(12, 2)
   precioVenta        Decimal              @db.Decimal(12, 2)
+  precioDeposito     Decimal?             @db.Decimal(12, 2)
   categoriaId        String?              @db.Uuid
   unidadBase         UnidadBase           @default(BOTELLA)
   volumenUnidadBase  Decimal              @default(0.75) @db.Decimal(10, 4)
@@ -169,6 +176,7 @@ model Producto {
   deletedAt          DateTime?
 
   categoria            Categoria?            @relation(fields: [categoriaId], references: [id])
+  proveedor            Proveedor             @relation(fields: [proveedorId], references: [id])
   presentaciones       Presentacion[]
   movimientosStock     MovimientoStock[]
   compraDetalles       CompraDetalle[]
@@ -176,6 +184,7 @@ model Producto {
   transferenciaDetalles TransferenciaDetalle[]
 
   @@index([categoriaId])
+  @@index([proveedorId])
   @@index([deletedAt])
 }
 
@@ -305,24 +314,26 @@ model Cliente {
 }
 
 model Proveedor {
-  id                    String   @id @default(uuid()) @db.Uuid
-  codigo                String   @unique
+  id                    String        @id @default(uuid()) @db.Uuid
+  codigo                String        @unique
   razonSocial           String
+  tipo                  TipoProveedor
   contactoNombre        String?
   telefono              String?
   email                 String?
   documento             String?
   direccion             String?
-  saldoCuentaCorriente  Decimal  @default(0) @db.Decimal(12, 2)
-  activo                Boolean  @default(true)
+  saldoCuentaCorriente  Decimal       @default(0) @db.Decimal(12, 2)
+  activo                Boolean       @default(true)
   observaciones         String?
-  createdAt             DateTime @default(now())
-  updatedAt             DateTime @updatedAt
+  createdAt             DateTime      @default(now())
+  updatedAt             DateTime      @updatedAt
   deletedAt             DateTime?
 
   compras                    Compra[]
   pagos                      PagoProveedor[]
   movimientosCuentaCorriente MovimientoCuentaCorriente[]
+  productos                  Producto[]
 
   @@index([deletedAt])
   @@index([razonSocial])
@@ -340,6 +351,7 @@ model Compra {
   estado              EstadoCompra @default(BORRADOR)
   subtotal            Decimal      @default(0) @db.Decimal(12, 2)
   descuento           Decimal      @default(0) @db.Decimal(12, 2)
+  descuentoPorcentaje Decimal      @default(0) @db.Decimal(5, 2)
   total               Decimal      @default(0) @db.Decimal(12, 2)
   estadoPago          EstadoPago   @default(PENDIENTE)
   observaciones       String?
@@ -357,12 +369,13 @@ model Compra {
 }
 
 model CompraDetalle {
-  id             String   @id @default(uuid()) @db.Uuid
-  compraId       String   @db.Uuid
-  productoId     String   @db.Uuid
-  cantidad       Decimal  @db.Decimal(12, 4)
-  precioUnitario Decimal  @db.Decimal(12, 2)
-  subtotal       Decimal  @db.Decimal(12, 2)
+  id             String           @id @default(uuid()) @db.Uuid
+  compraId       String           @db.Uuid
+  productoId     String           @db.Uuid
+  tipoLinea      TipoLineaDetalle @default(MERCADERIA)
+  cantidad       Decimal          @db.Decimal(12, 4)
+  precioUnitario Decimal          @db.Decimal(12, 2)
+  subtotal       Decimal          @db.Decimal(12, 2)
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt
 
@@ -419,6 +432,7 @@ model Venta {
   medioPago         MedioPago?
   subtotal          Decimal          @default(0) @db.Decimal(12, 2)
   descuento         Decimal          @default(0) @db.Decimal(12, 2)
+  descuentoPorcentaje Decimal        @default(0) @db.Decimal(5, 2)
   total             Decimal          @default(0) @db.Decimal(12, 2)
   estadoPago        EstadoPago       @default(PENDIENTE)
   observaciones     String?
@@ -437,12 +451,13 @@ model Venta {
 }
 
 model VentaDetalle {
-  id             String   @id @default(uuid()) @db.Uuid
-  ventaId        String   @db.Uuid
-  productoId     String   @db.Uuid
-  cantidad       Decimal  @db.Decimal(12, 4)
-  precioUnitario Decimal  @db.Decimal(12, 2)
-  subtotal       Decimal  @db.Decimal(12, 2)
+  id             String           @id @default(uuid()) @db.Uuid
+  ventaId        String           @db.Uuid
+  productoId     String           @db.Uuid
+  tipoLinea      TipoLineaDetalle @default(MERCADERIA)
+  cantidad       Decimal          @db.Decimal(12, 4)
+  precioUnitario Decimal          @db.Decimal(12, 2)
+  subtotal       Decimal          @db.Decimal(12, 2)
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt
 
@@ -510,6 +525,21 @@ model MovimientoCuentaCorriente {
   @@index([proveedorId])
   @@index([referenciaTipo, referenciaId])
   @@index([fecha])
+}
+
+// ─── Historial mensual (dashboard) ───────────────────────────────────────────
+
+model ResumenMensual {
+  id               String   @id @default(uuid()) @db.Uuid
+  mes              Int
+  anio             Int
+  ventasTotal      Decimal  @db.Decimal(12, 2)
+  gananciaBruta    Decimal  @db.Decimal(12, 2)
+  cuentasPorCobrar Decimal  @db.Decimal(12, 2)
+  cerradoEn        DateTime @default(now())
+
+  @@unique([mes, anio])
+  @@index([anio, mes])
 }
 
 // ─── Usuarios ────────────────────────────────────────────────────────────────

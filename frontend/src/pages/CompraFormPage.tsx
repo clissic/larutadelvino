@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { PageHeader } from '../components/ui/PagePlaceholder';
 import { useAuth } from '../context/AuthContext';
@@ -6,12 +6,18 @@ import { ApiError } from '../services/api';
 import { comprasService } from '../services/compras.service';
 import type { Producto } from '../services/productos.service';
 import { productosService } from '../services/productos.service';
+import { stockService } from '../services/stock.service';
 import type { CompraPayload, ProveedorOption, UbicacionOption } from '../types/compra';
 import {
   ESTADO_COMPRA_BADGE,
   ESTADO_COMPRA_LABELS,
   formatMoneda,
 } from '../types/compra';
+import { isCategoriaBotellas } from '../types/detalle-linea';
+import { formatProductoOption } from '../types/producto';
+import { formatCantidad } from '../types/stock';
+import { parseCantidadEntera, sanitizeCantidadEntera } from '../utils/cantidad';
+import { calcularTotalesDocumento } from '../utils/documento-totales';
 
 interface LineaForm {
   key: string;
@@ -33,6 +39,20 @@ function emptyLinea(): LineaForm {
   };
 }
 
+function clampCantidadEntera(value: string, max: number): string {
+  const sanitized = sanitizeCantidadEntera(value);
+  if (!sanitized) {
+    return sanitized;
+  }
+
+  const cantidad = Number.parseInt(sanitized, 10);
+  if (cantidad > max) {
+    return String(max);
+  }
+
+  return sanitized;
+}
+
 export function CompraFormPage() {
   const { id } = useParams();
   const navigate = useNavigate();
@@ -47,16 +67,32 @@ export function CompraFormPage() {
   const [ubicacionDestinoId, setUbicacionDestinoId] = useState('');
   const [fecha, setFecha] = useState(todayIsoDate());
   const [descuento, setDescuento] = useState('0');
+  const [descuentoPorcentaje, setDescuentoPorcentaje] = useState('0');
   const [observaciones, setObservaciones] = useState('');
   const [lineas, setLineas] = useState<LineaForm[]>([emptyLinea()]);
+  const [lineasEnvases, setLineasEnvases] = useState<LineaForm[]>([]);
+  const [stockPorProducto, setStockPorProducto] = useState<Record<string, number>>(
+    {},
+  );
   const [estado, setEstado] = useState<string>('BORRADOR');
   const [numero, setNumero] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [confirming, setConfirming] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const readonly = !canEdit || estado !== 'BORRADOR';
+
+  const productosMercaderia = useMemo(
+    () => productos.filter((p) => !isCategoriaBotellas(p.categoriaNombre)),
+    [productos],
+  );
+
+  const productosEnvases = useMemo(
+    () => productos.filter((p) => isCategoriaBotellas(p.categoriaNombre)),
+    [productos],
+  );
 
   useEffect(() => {
     async function loadCatalogos() {
@@ -76,18 +112,22 @@ export function CompraFormPage() {
         setProductos(productosData.filter((p) => p.activo));
 
         if (isNew) {
+          const mercaderia = productosData.filter(
+            (p) => p.activo && !isCategoriaBotellas(p.categoriaNombre),
+          );
           setProveedorId(proveedoresData[0]?.id ?? '');
           setUbicacionDestinoId(ubicacionesData[0]?.id ?? '');
-          if (productosData[0]) {
+          if (mercaderia[0]) {
             setLineas([
               {
                 key: crypto.randomUUID(),
-                productoId: productosData[0].id,
+                productoId: mercaderia[0].id,
                 cantidad: '1',
-                precioUnitario: String(productosData[0].precioCompra),
+                precioUnitario: String(mercaderia[0].precioCompra),
               },
             ]);
           }
+          setLineasEnvases([]);
         } else if (id) {
           const compra = await comprasService.get(id);
           setNumero(compra.numero);
@@ -96,14 +136,27 @@ export function CompraFormPage() {
           setUbicacionDestinoId(compra.ubicacionDestinoId);
           setFecha(compra.fecha.slice(0, 10));
           setDescuento(String(compra.descuento));
+          setDescuentoPorcentaje(String(compra.descuentoPorcentaje ?? 0));
           setObservaciones(compra.observaciones ?? '');
           setLineas(
-            compra.detalles.map((detalle) => ({
-              key: detalle.id ?? crypto.randomUUID(),
-              productoId: detalle.productoId,
-              cantidad: String(detalle.cantidad),
-              precioUnitario: String(detalle.precioUnitario),
-            })),
+            compra.detalles
+              .filter((d) => d.tipoLinea !== 'ENVASE_ENTREGADO')
+              .map((detalle) => ({
+                key: detalle.id ?? crypto.randomUUID(),
+                productoId: detalle.productoId,
+                cantidad: String(Math.trunc(detalle.cantidad)),
+                precioUnitario: String(detalle.precioUnitario),
+              })),
+          );
+          setLineasEnvases(
+            compra.detalles
+              .filter((d) => d.tipoLinea === 'ENVASE_ENTREGADO')
+              .map((detalle) => ({
+                key: detalle.id ?? crypto.randomUUID(),
+                productoId: detalle.productoId,
+                cantidad: String(Math.trunc(detalle.cantidad)),
+                precioUnitario: String(detalle.precioUnitario),
+              })),
           );
         }
       } catch (err) {
@@ -118,21 +171,133 @@ export function CompraFormPage() {
     void loadCatalogos();
   }, [id, isNew]);
 
-  const totales = useMemo(() => {
-    const subtotal = lineas.reduce((acc, linea) => {
-      const cantidad = Number(linea.cantidad) || 0;
-      const precio = Number(linea.precioUnitario) || 0;
-      return acc + cantidad * precio;
-    }, 0);
+  const getStockProducto = useCallback(
+    (productoId: string) => stockPorProducto[productoId] ?? 0,
+    [stockPorProducto],
+  );
 
-    const desc = Math.min(Number(descuento) || 0, subtotal);
+  const getStockRestanteParaEnvase = useCallback(
+    (lineaKey: string, productoId: string) => {
+      if (!productoId) {
+        return 0;
+      }
 
-    return {
-      subtotal,
-      descuento: desc,
-      total: subtotal - desc,
+      const total = getStockProducto(productoId);
+      const usadoEnOtras = lineasEnvases
+        .filter(
+          (linea) => linea.key !== lineaKey && linea.productoId === productoId,
+        )
+        .reduce((acc, linea) => acc + (Number(linea.cantidad) || 0), 0);
+
+      return Math.max(0, total - usadoEnOtras);
+    },
+    [getStockProducto, lineasEnvases],
+  );
+
+  useEffect(() => {
+    if (!ubicacionDestinoId) {
+      return;
+    }
+
+    let cancelled = false;
+
+    async function loadStock() {
+      try {
+        const items = await stockService.getStockActual({
+          ubicacionId: ubicacionDestinoId,
+        });
+
+        if (cancelled) {
+          return;
+        }
+
+        const map: Record<string, number> = {};
+        for (const item of items) {
+          map[item.productoId] = item.cantidad;
+        }
+
+        setStockPorProducto(map);
+
+        if (!readonly) {
+          setLineasEnvases((current) =>
+            current.map((linea) => {
+              if (!linea.productoId) {
+                return linea;
+              }
+
+              const usadoEnOtras = current
+                .filter(
+                  (otra) =>
+                    otra.key !== linea.key && otra.productoId === linea.productoId,
+                )
+                .reduce((acc, otra) => acc + (Number(otra.cantidad) || 0), 0);
+              const max = Math.max(0, (map[linea.productoId] ?? 0) - usadoEnOtras);
+              const cantidad = Math.min(
+                Math.max(1, Number(linea.cantidad) || 1),
+                max || 1,
+              );
+
+              return {
+                ...linea,
+                cantidad: max > 0 ? String(cantidad) : '0',
+              };
+            }),
+          );
+        }
+      } catch {
+        if (!cancelled) {
+          setStockPorProducto({});
+        }
+      }
+    }
+
+    void loadStock();
+
+    return () => {
+      cancelled = true;
     };
-  }, [lineas, descuento]);
+  }, [ubicacionDestinoId, readonly]);
+
+  function getPrecioMercaderia(linea: LineaForm): number {
+    if (readonly) {
+      return Number(linea.precioUnitario) || 0;
+    }
+
+    return (
+      productosMercaderia.find((producto) => producto.id === linea.productoId)
+        ?.precioCompra ?? 0
+    );
+  }
+
+  function getPrecioEnvase(linea: LineaForm): number {
+    if (readonly) {
+      return Number(linea.precioUnitario) || 0;
+    }
+
+    return (
+      productosEnvases.find((producto) => producto.id === linea.productoId)
+        ?.precioDeposito ?? 0
+    );
+  }
+
+  const totales = useMemo(() => {
+    const lineasMercaderia = lineas.map((linea) => ({
+      cantidad: Number(linea.cantidad) || 0,
+      precioUnitario: getPrecioMercaderia(linea),
+    }));
+
+    const lineasCredito = lineasEnvases.map((linea) => ({
+      cantidad: Number(linea.cantidad) || 0,
+      precioUnitario: getPrecioEnvase(linea),
+    }));
+
+    return calcularTotalesDocumento(
+      lineasMercaderia,
+      lineasCredito,
+      Number(descuento) || 0,
+      Number(descuentoPorcentaje) || 0,
+    );
+  }, [lineas, lineasEnvases, productosMercaderia, productosEnvases, descuento, descuentoPorcentaje, readonly]);
 
   function buildPayload(): CompraPayload {
     return {
@@ -140,12 +305,22 @@ export function CompraFormPage() {
       ubicacionDestinoId,
       fecha,
       descuento: Number(descuento) || 0,
+      descuentoPorcentaje: Number(descuentoPorcentaje) || 0,
       observaciones: observaciones.trim() || undefined,
-      detalles: lineas.map((linea) => ({
-        productoId: linea.productoId,
-        cantidad: Number(linea.cantidad),
-        precioUnitario: Number(linea.precioUnitario),
-      })),
+      detalles: [
+        ...lineas.map((linea) => ({
+          productoId: linea.productoId,
+          cantidad: parseCantidadEntera(linea.cantidad),
+          precioUnitario: getPrecioMercaderia(linea),
+          tipoLinea: 'MERCADERIA' as const,
+        })),
+        ...lineasEnvases.map((linea) => ({
+          productoId: linea.productoId,
+          cantidad: parseCantidadEntera(linea.cantidad),
+          precioUnitario: getPrecioEnvase(linea),
+          tipoLinea: 'ENVASE_ENTREGADO' as const,
+        })),
+      ],
     };
   }
 
@@ -174,6 +349,41 @@ export function CompraFormPage() {
     }
   }
 
+  async function handleEliminar() {
+    const mensaje = isNew
+      ? '¿Descartar esta compra sin guardar?'
+      : '¿Eliminar este borrador de compra? Esta acción no se puede deshacer.';
+
+    if (!window.confirm(mensaje)) {
+      return;
+    }
+
+    if (isNew) {
+      navigate('/compras');
+      return;
+    }
+
+    if (!id) {
+      return;
+    }
+
+    setDeleting(true);
+    setError(null);
+
+    try {
+      await comprasService.remove(id);
+      navigate('/compras');
+    } catch (err) {
+      setError(
+        err instanceof ApiError
+          ? err.message
+          : 'No se pudo eliminar el borrador',
+      );
+    } finally {
+      setDeleting(false);
+    }
+  }
+
   async function handleConfirmar() {
     if (!id) {
       return;
@@ -196,7 +406,7 @@ export function CompraFormPage() {
   }
 
   function addLinea() {
-    const producto = productos[0];
+    const producto = productosMercaderia[0];
     setLineas((current) => [
       ...current,
       {
@@ -206,6 +416,56 @@ export function CompraFormPage() {
         precioUnitario: producto ? String(producto.precioCompra) : '0',
       },
     ]);
+  }
+
+  function addLineaEnvase() {
+    const producto = productosEnvases[0];
+    if (!producto) {
+      return;
+    }
+
+    const key = crypto.randomUUID();
+    const max = getStockRestanteParaEnvase(key, producto.id);
+
+    setLineasEnvases((current) => [
+      ...current,
+      {
+        key,
+        productoId: producto.id,
+        cantidad: max > 0 ? '1' : '0',
+        precioUnitario: '0',
+      },
+    ]);
+  }
+
+  function removeLineaEnvase(key: string) {
+    setLineasEnvases((current) => current.filter((l) => l.key !== key));
+  }
+
+  function updateLineaEnvase(key: string, patch: Partial<LineaForm>) {
+    setLineasEnvases((current) =>
+      current.map((linea) => (linea.key === key ? { ...linea, ...patch } : linea)),
+    );
+  }
+
+  function onEnvaseChange(key: string, productoId: string) {
+    const max = getStockRestanteParaEnvase(key, productoId);
+
+    updateLineaEnvase(key, {
+      productoId,
+      cantidad: max > 0 ? '1' : '0',
+    });
+  }
+
+  function onCantidadEnvaseChange(
+    key: string,
+    productoId: string,
+    value: string,
+  ) {
+    const max = getStockRestanteParaEnvase(key, productoId);
+    updateLineaEnvase(key, {
+      cantidad: max > 0 ? clampCantidadEntera(value, max) : '0',
+    });
   }
 
   function removeLinea(key: string) {
@@ -221,11 +481,7 @@ export function CompraFormPage() {
   }
 
   function onProductoChange(key: string, productoId: string) {
-    const producto = productos.find((p) => p.id === productoId);
-    updateLinea(key, {
-      productoId,
-      precioUnitario: producto ? String(producto.precioCompra) : '0',
-    });
+    updateLinea(key, { productoId });
   }
 
   if (loading) {
@@ -326,8 +582,28 @@ export function CompraFormPage() {
             </div>
 
             <div className="col-md-4">
+              <label htmlFor="descuentoPorcentaje" className="form-label">
+                Descuento (%)
+              </label>
+              <div className="input-group">
+                <input
+                  id="descuentoPorcentaje"
+                  type="number"
+                  min="0"
+                  max="100"
+                  step="0.01"
+                  className="form-control"
+                  value={descuentoPorcentaje}
+                  onChange={(e) => setDescuentoPorcentaje(e.target.value)}
+                  disabled={readonly}
+                />
+                <span className="input-group-text">%</span>
+              </div>
+            </div>
+
+            <div className="col-md-4">
               <label htmlFor="descuento" className="form-label">
-                Descuento
+                Descuento ($)
               </label>
               <input
                 id="descuento"
@@ -341,7 +617,7 @@ export function CompraFormPage() {
               />
             </div>
 
-            <div className="col-md-8">
+            <div className="col-md-4">
               <label htmlFor="observaciones" className="form-label">
                 Observaciones
               </label>
@@ -357,8 +633,8 @@ export function CompraFormPage() {
         </div>
       </div>
 
-      <div className="card border-0 shadow-sm mb-4">
-        <div className="card-header bg-white d-flex justify-content-between align-items-center">
+      <div className="card border-0 shadow-sm mb-4 app-data-table-card">
+        <div className="card-header d-flex justify-content-between align-items-center">
           <span className="fw-semibold">Productos</span>
           {!readonly ? (
             <button type="button" className="btn btn-sm btn-outline-primary" onClick={addLinea}>
@@ -368,8 +644,8 @@ export function CompraFormPage() {
           ) : null}
         </div>
         <div className="table-responsive">
-          <table className="table align-middle mb-0">
-            <thead className="table-light">
+          <table className="table table-hover align-middle mb-0">
+            <thead>
               <tr>
                 <th>Producto</th>
                 <th style={{ width: 120 }}>Cantidad</th>
@@ -380,9 +656,9 @@ export function CompraFormPage() {
             </thead>
             <tbody>
               {lineas.map((linea) => {
-                const subtotal =
-                  (Number(linea.cantidad) || 0) *
-                  (Number(linea.precioUnitario) || 0);
+                const precioUnitario = getPrecioMercaderia(linea);
+                const subtotalLinea =
+                  (Number(linea.cantidad) || 0) * precioUnitario;
 
                 return (
                   <tr key={linea.key}>
@@ -396,9 +672,9 @@ export function CompraFormPage() {
                         disabled={readonly}
                         required
                       >
-                        {productos.map((producto) => (
+                        {productosMercaderia.map((producto) => (
                           <option key={producto.id} value={producto.id}>
-                            {producto.codigo} — {producto.nombre}
+                            {formatProductoOption(producto.codigo, producto)}
                           </option>
                         ))}
                       </select>
@@ -406,34 +682,21 @@ export function CompraFormPage() {
                     <td>
                       <input
                         type="number"
-                        min="0.0001"
-                        step="0.0001"
+                        min="1"
+                        step="1"
                         className="form-control form-control-sm"
                         value={linea.cantidad}
                         onChange={(e) =>
-                          updateLinea(linea.key, { cantidad: e.target.value })
-                        }
-                        disabled={readonly}
-                        required
-                      />
-                    </td>
-                    <td>
-                      <input
-                        type="number"
-                        min="0"
-                        step="0.01"
-                        className="form-control form-control-sm"
-                        value={linea.precioUnitario}
-                        onChange={(e) =>
                           updateLinea(linea.key, {
-                            precioUnitario: e.target.value,
+                            cantidad: sanitizeCantidadEntera(e.target.value),
                           })
                         }
                         disabled={readonly}
                         required
                       />
                     </td>
-                    <td className="text-end">{formatMoneda(subtotal)}</td>
+                    <td className="text-end">{formatMoneda(precioUnitario)}</td>
+                    <td className="text-end">{formatMoneda(subtotalLinea)}</td>
                     {!readonly ? (
                       <td>
                         <button
@@ -452,35 +715,184 @@ export function CompraFormPage() {
             </tbody>
           </table>
         </div>
-        <div className="card-footer bg-white">
+      </div>
+
+      <div className="card border-0 shadow-sm mb-4 app-data-table-card">
+        <div className="card-header d-flex justify-content-between align-items-center">
+          <span className="fw-semibold">Envases entregados</span>
+          {!readonly && productosEnvases.length > 0 ? (
+            <button
+              type="button"
+              className="btn btn-sm btn-outline-primary"
+              onClick={addLineaEnvase}
+            >
+              <i className="bi bi-plus-lg me-1" />
+              Agregar envase
+            </button>
+          ) : null}
+        </div>
+        {lineasEnvases.length === 0 ? (
+          <div className="card-body text-muted small">
+            Opcional: registrá los envases vacíos que entregás a la bodega para
+            descontar del total de la compra.
+          </div>
+        ) : (
+          <div className="table-responsive">
+            <table className="table table-hover align-middle mb-0">
+              <thead>
+                <tr>
+                  <th>Envase</th>
+                  <th style={{ width: 120 }}>Cantidad</th>
+                  <th className="text-end" style={{ width: 90 }}>Stock</th>
+                  <th style={{ width: 140 }}>Precio depósito</th>
+                  <th className="text-end" style={{ width: 120 }}>Crédito</th>
+                  {!readonly ? <th style={{ width: 60 }} /> : null}
+                </tr>
+              </thead>
+              <tbody>
+                {lineasEnvases.map((linea) => {
+                  const precioUnitario = getPrecioEnvase(linea);
+                  const credito =
+                    (Number(linea.cantidad) || 0) * precioUnitario;
+                  const stockTotal = getStockProducto(linea.productoId);
+                  const stockRestante = getStockRestanteParaEnvase(
+                    linea.key,
+                    linea.productoId,
+                  );
+
+                  return (
+                    <tr key={linea.key}>
+                      <td>
+                        <select
+                          className="form-select form-select-sm"
+                          value={linea.productoId}
+                          onChange={(e) =>
+                            onEnvaseChange(linea.key, e.target.value)
+                          }
+                          disabled={readonly}
+                          required
+                        >
+                          {productosEnvases.map((producto) => (
+                            <option key={producto.id} value={producto.id}>
+                              {formatProductoOption(producto.codigo, producto)}
+                            </option>
+                          ))}
+                        </select>
+                      </td>
+                      <td>
+                        <input
+                          type="number"
+                          min="1"
+                          max={stockRestante > 0 ? stockRestante : undefined}
+                          step="1"
+                          className="form-control form-control-sm"
+                          value={linea.cantidad}
+                          onChange={(e) =>
+                            onCantidadEnvaseChange(
+                              linea.key,
+                              linea.productoId,
+                              e.target.value,
+                            )
+                          }
+                          disabled={readonly || stockRestante <= 0}
+                          required
+                        />
+                      </td>
+                      <td className="text-end">
+                        <span
+                          className={
+                            stockTotal <= 0 ? 'text-danger fw-semibold' : undefined
+                          }
+                          title={
+                            stockRestante !== stockTotal
+                              ? `Disponible para esta línea: ${formatCantidad(stockRestante)}`
+                              : undefined
+                          }
+                        >
+                          {formatCantidad(stockTotal)}
+                        </span>
+                      </td>
+                      <td className="text-end">{formatMoneda(precioUnitario)}</td>
+                      <td className="text-end text-success">
+                        −{formatMoneda(credito)}
+                      </td>
+                      {!readonly ? (
+                        <td>
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-outline-danger"
+                            onClick={() => removeLineaEnvase(linea.key)}
+                            title="Quitar envase"
+                          >
+                            <i className="bi bi-trash" />
+                          </button>
+                        </td>
+                      ) : null}
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+        <div className="card-footer">
           <div className="d-flex flex-column align-items-end gap-1">
+            <div>Subtotal mercadería: {formatMoneda(totales.subtotalMercaderia)}</div>
+            {totales.creditoEnvases > 0 ? (
+              <div className="text-success">
+                Crédito por envases: −{formatMoneda(totales.creditoEnvases)}
+              </div>
+            ) : null}
             <div>Subtotal: {formatMoneda(totales.subtotal)}</div>
-            <div>Descuento: {formatMoneda(totales.descuento)}</div>
-            <div className="fw-semibold fs-5">Total: {formatMoneda(totales.total)}</div>
+            {totales.descuentoPorcentajeMonto > 0 ? (
+              <div>
+                Descuento ({descuentoPorcentaje}%):{' '}
+                {formatMoneda(totales.descuentoPorcentajeMonto)}
+              </div>
+            ) : null}
+            {totales.descuentoMonto > 0 ? (
+              <div>Descuento ($): {formatMoneda(totales.descuentoMonto)}</div>
+            ) : null}
+            {totales.descuentoTotal > 0 ? (
+              <div>Descuento total: {formatMoneda(totales.descuentoTotal)}</div>
+            ) : null}
+            <div className="fw-semibold fs-5">
+              Total a pagar: {formatMoneda(totales.total)}
+            </div>
           </div>
         </div>
       </div>
 
       {!readonly ? (
-        <div className="d-flex gap-2 justify-content-end">
+        <div className="d-flex flex-wrap gap-2 justify-content-between align-items-center">
           <button
             type="button"
-            className="btn btn-outline-primary"
-            onClick={() => void handleSave()}
-            disabled={saving || confirming}
+            className="btn btn-outline-danger"
+            onClick={() => void handleEliminar()}
+            disabled={saving || confirming || deleting}
           >
-            {saving ? 'Guardando...' : 'Guardar borrador'}
+            {deleting ? 'Eliminando...' : 'Eliminar borrador'}
           </button>
-          {!isNew ? (
+          <div className="d-flex gap-2 ms-auto">
             <button
               type="button"
-              className="btn btn-success"
-              onClick={() => void handleConfirmar()}
-              disabled={saving || confirming}
+              className="btn btn-outline-primary"
+              onClick={() => void handleSave()}
+              disabled={saving || confirming || deleting}
             >
-              {confirming ? 'Confirmando...' : 'Confirmar compra'}
+              {saving ? 'Guardando...' : 'Guardar borrador'}
             </button>
-          ) : null}
+            {!isNew ? (
+              <button
+                type="button"
+                className="btn btn-success"
+                onClick={() => void handleConfirmar()}
+                disabled={saving || confirming || deleting}
+              >
+                {confirming ? 'Confirmando...' : 'Confirmar compra'}
+              </button>
+            ) : null}
+          </div>
         </div>
       ) : null}
     </>

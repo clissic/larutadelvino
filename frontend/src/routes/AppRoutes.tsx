@@ -7,6 +7,7 @@ import { ComprasPage } from '../pages/ComprasPage';
 import { DashboardPage } from '../pages/DashboardPage';
 import { LoginPage } from '../pages/LoginPage';
 import { ProductosPage } from '../pages/ProductosPage';
+import { ProveedoresPage } from '../pages/ProveedoresPage';
 import { StockPage } from '../pages/StockPage';
 import { UsuariosPage } from '../pages/UsuariosPage';
 import { VentaFormPage } from '../pages/VentaFormPage';
@@ -23,6 +24,7 @@ export function AppRoutes() {
           <Route index element={<DashboardPage />} />
           <Route path="productos" element={<ProductosPage />} />
           <Route path="clientes" element={<ClientesPage />} />
+          <Route path="proveedores" element={<ProveedoresPage />} />
           <Route path="compras" element={<ComprasPage />} />
           <Route path="compras/nueva" element={<CompraFormPage />} />
           <Route path="compras/:id" element={<CompraFormPage />} />

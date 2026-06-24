@@ -15,8 +15,14 @@ import {
   TerceroTipo,
   TipoMovimientoCuenta,
   TipoMovimientoStock,
+  TipoLineaDetalle,
 } from '../generated/prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import {
+  calcularTotalesDocumento,
+  cantidadMovimientoVenta,
+} from '../common/detalle-linea.utils';
+import { validateDetallesVenta } from '../common/detalle-linea.validation';
 import {
   ConfirmarVentaDto,
   CreateVentaDto,
@@ -57,7 +63,11 @@ export class VentasService {
     await this.ensureUbicacion(dto.ubicacionOrigenId);
     await this.ensureProductos(dto.detalles);
 
-    const totales = this.calcularTotales(dto.detalles, dto.descuento ?? 0);
+    const totales = this.calcularTotales(
+      dto.detalles,
+      dto.descuento ?? 0,
+      dto.descuentoPorcentaje ?? 0,
+    );
     const numero = await this.generateNumero();
 
     const venta = await this.prisma.venta.create({
@@ -73,6 +83,7 @@ export class VentasService {
           dto.formaPago === FormaPagoVenta.CONTADO ? dto.medioPago : null,
         subtotal: totales.subtotal,
         descuento: totales.descuento,
+        descuentoPorcentaje: totales.descuentoPorcentaje,
         total: totales.total,
         observaciones: dto.observaciones?.trim() || null,
         detalles: {
@@ -113,15 +124,22 @@ export class VentasService {
     }
 
     const descuento = dto.descuento ?? venta.descuento;
+    const descuentoPorcentaje =
+      dto.descuentoPorcentaje ?? venta.descuentoPorcentaje;
     const detalles =
       dto.detalles ??
       venta.detalles.map((d) => ({
         productoId: d.productoId,
         cantidad: d.cantidad,
         precioUnitario: d.precioUnitario,
+        tipoLinea: d.tipoLinea,
       }));
 
-    const totales = this.calcularTotales(detalles, descuento);
+    const totales = this.calcularTotales(
+      detalles,
+      descuento,
+      descuentoPorcentaje,
+    );
 
     const updated = await this.prisma.$transaction(async (tx) => {
       if (dto.detalles) {
@@ -145,6 +163,7 @@ export class VentasService {
             formaPago === FormaPagoVenta.CONTADO ? medioPago : null,
           subtotal: totales.subtotal,
           descuento: totales.descuento,
+          descuentoPorcentaje: totales.descuentoPorcentaje,
           total: totales.total,
           observaciones:
             dto.observaciones !== undefined
@@ -183,11 +202,13 @@ export class VentasService {
 
     await this.ensureStockDisponible(
       venta.ubicacionOrigenId,
-      venta.detalles.map((d) => ({
-        productoId: d.productoId,
-        cantidad: d.cantidad,
-        productoNombre: d.productoNombre,
-      })),
+      venta.detalles
+        .filter((d) => d.tipoLinea === TipoLineaDetalle.MERCADERIA)
+        .map((d) => ({
+          productoId: d.productoId,
+          cantidad: d.cantidad,
+          productoNombre: d.productoNombre,
+        })),
     );
 
     const confirmada = await this.prisma.$transaction(async (tx) => {
@@ -207,22 +228,30 @@ export class VentasService {
       });
 
       for (const detalle of ventaDb.detalles) {
+        const factor = cantidadMovimientoVenta(detalle.tipoLinea);
+        const cantidadMovimiento =
+          factor === -1
+            ? detalle.cantidad.mul(-1)
+            : detalle.cantidad;
+
         await tx.movimientoStock.create({
           data: {
             productoId: detalle.productoId,
             ubicacionId: ventaDb.ubicacionOrigenId,
             tipo: TipoMovimientoStock.VENTA,
-            cantidad: -detalle.cantidad,
+            cantidad: cantidadMovimiento,
             referenciaId: ventaDb.id,
             motivo: `Venta ${ventaDb.numero}`,
             fecha: new Date(),
           },
         });
 
-        await tx.producto.update({
-          where: { id: detalle.productoId },
-          data: { precioVenta: detalle.precioUnitario },
-        });
+        if (detalle.tipoLinea === TipoLineaDetalle.MERCADERIA) {
+          await tx.producto.update({
+            where: { id: detalle.productoId },
+            data: { precioVenta: detalle.precioUnitario },
+          });
+        }
       }
 
       if (formaPago === FormaPagoVenta.CUENTA_CORRIENTE) {
@@ -293,6 +322,18 @@ export class VentasService {
     });
 
     return mapVenta(cancelada);
+  }
+
+  async remove(id: string) {
+    const venta = await this.findOne(id);
+
+    if (venta.estado !== EstadoVenta.BORRADOR) {
+      throw new ConflictException('Solo se pueden eliminar ventas en borrador');
+    }
+
+    await this.prisma.venta.delete({ where: { id } });
+
+    return { message: 'Venta eliminada correctamente' };
   }
 
   async listClientes() {
@@ -366,23 +407,12 @@ export class VentasService {
     }
   }
 
-  private calcularTotales(detalles: VentaDetalleDto[], descuento: number) {
-    const lineas = detalles.map((detalle) => {
-      const subtotal = detalle.cantidad * detalle.precioUnitario;
-
-      return {
-        productoId: detalle.productoId,
-        cantidad: detalle.cantidad,
-        precioUnitario: detalle.precioUnitario,
-        subtotal,
-      };
-    });
-
-    const subtotal = lineas.reduce((acc, linea) => acc + linea.subtotal, 0);
-    const descuentoValido = Math.min(descuento, subtotal);
-    const total = subtotal - descuentoValido;
-
-    return { lineas, subtotal, descuento: descuentoValido, total };
+  private calcularTotales(
+    detalles: VentaDetalleDto[],
+    descuentoMonto: number,
+    descuentoPorcentaje: number,
+  ) {
+    return calcularTotalesDocumento(detalles, descuentoMonto, descuentoPorcentaje);
   }
 
   private async generateNumero(): Promise<string> {
@@ -422,11 +452,22 @@ export class VentasService {
 
     const productos = await this.prisma.producto.findMany({
       where: { id: { in: ids }, deletedAt: null, activo: true },
-      select: { id: true },
+      select: {
+        id: true,
+        categoria: { select: { nombre: true } },
+      },
     });
 
     if (productos.length !== ids.length) {
       throw new BadRequestException('Uno o más productos no son válidos');
     }
+
+    validateDetallesVenta(
+      detalles,
+      productos.map((p) => ({
+        id: p.id,
+        categoriaNombre: p.categoria?.nombre ?? null,
+      })),
+    );
   }
 }

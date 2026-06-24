@@ -2,7 +2,6 @@ import { useEffect, useMemo, useState } from 'react';
 import type { Producto } from '../../services/productos.service';
 import {
   formatPrecio,
-  labelBodega,
   labelEmbalaje,
   labelPresentacion,
 } from '../../types/producto';
@@ -60,6 +59,7 @@ export function ProductosTable({
               <th>Bodega</th>
               <th>Línea</th>
               <th>Descripción</th>
+              <th>Categoría</th>
               <th>Presentación</th>
               <th>Embalaje</th>
               <th className="text-end">Compra (IVA inc.)</th>
@@ -72,9 +72,10 @@ export function ProductosTable({
             {paginatedProductos.map((producto) => (
               <tr key={producto.id}>
                 <td className="fw-medium">{producto.codigo}</td>
-                <td>{labelBodega(producto.bodega)}</td>
+                <td>{producto.proveedorNombre}</td>
                 <td>{producto.linea}</td>
                 <td>{producto.descripcion ?? '—'}</td>
+                <td>{producto.categoriaNombre ?? '—'}</td>
                 <td>{labelPresentacion(producto.presentacion)}</td>
                 <td>{labelEmbalaje(producto.embalaje)}</td>
                 <td className="text-end">{formatPrecio(producto.precioCompra)}</td>

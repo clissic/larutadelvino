@@ -16,6 +16,7 @@ import type {
   UbicacionOption,
 } from '../types/stock';
 import { TIPO_MOVIMIENTO_OPTIONS } from '../types/stock';
+import { formatProductoOption } from '../types/producto';
 
 export function StockPage() {
   const { user } = useAuth();
@@ -124,7 +125,7 @@ export function StockPage() {
                 <option value="">Todos</option>
                 {productos.map((producto) => (
                   <option key={producto.id} value={producto.id}>
-                    {producto.codigo} — {producto.nombre}
+                    {formatProductoOption(producto.codigo, producto)}
                   </option>
                 ))}
               </select>

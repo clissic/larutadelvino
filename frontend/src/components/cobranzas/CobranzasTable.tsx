@@ -13,7 +13,7 @@ interface CobranzasTableProps {
 export function CobranzasTable({ cobranzas, onView }: CobranzasTableProps) {
   if (cobranzas.length === 0) {
     return (
-      <div className="card border-0 shadow-sm">
+      <div className="card border-0 shadow-sm app-data-table-card">
         <div className="card-body text-center text-muted py-5">
           <i className="bi bi-cash-coin fs-1 d-block mb-2" />
           No hay cobranzas registradas.
@@ -23,10 +23,10 @@ export function CobranzasTable({ cobranzas, onView }: CobranzasTableProps) {
   }
 
   return (
-    <div className="card border-0 shadow-sm">
+    <div className="card border-0 shadow-sm app-data-table-card">
       <div className="table-responsive">
         <table className="table table-hover align-middle mb-0">
-          <thead className="table-light">
+          <thead>
             <tr>
               <th>Recibo</th>
               <th>Fecha</th>

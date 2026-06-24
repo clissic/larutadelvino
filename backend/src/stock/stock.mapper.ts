@@ -1,4 +1,5 @@
-import { Prisma, TipoMovimientoStock } from '../generated/prisma/client';
+import { Prisma, TipoMovimientoStock, TipoProveedor } from '../generated/prisma/client';
+import { buildNombreProducto } from '../productos/producto.constants';
 
 export const movimientoSelect = {
   id: true,
@@ -13,7 +14,9 @@ export const movimientoSelect = {
   producto: {
     select: {
       codigo: true,
-      nombre: true,
+      linea: true,
+      descripcion: true,
+      presentacion: true,
     },
   },
   ubicacion: {
@@ -28,21 +31,44 @@ export type MovimientoRaw = Prisma.MovimientoStockGetPayload<{
   select: typeof movimientoSelect;
 }>;
 
-export function mapMovimiento(movimiento: MovimientoRaw) {
+export type MovimientoContraparte = {
+  razonSocial: string;
+  detalle: string | null;
+};
+
+export function mapMovimiento(
+  movimiento: MovimientoRaw,
+  contraparte?: MovimientoContraparte | null,
+) {
   return {
     id: movimiento.id,
     fecha: movimiento.fecha,
     productoId: movimiento.productoId,
     ubicacionId: movimiento.ubicacionId,
     productoCodigo: movimiento.producto.codigo,
-    productoNombre: movimiento.producto.nombre,
+    productoNombre: buildNombreProducto(
+      movimiento.producto.linea,
+      movimiento.producto.descripcion,
+      movimiento.producto.presentacion,
+    ),
     ubicacionNombre: movimiento.ubicacion.nombre,
     tipo: movimiento.tipo,
     cantidad: Number(movimiento.cantidad),
     motivo: movimiento.motivo,
     referenciaId: movimiento.referenciaId,
+    contraparteNombre: contraparte?.razonSocial ?? null,
+    contraparteDetalle: contraparte?.detalle ?? null,
     createdAt: movimiento.createdAt,
   };
+}
+
+const TIPO_PROVEEDOR_LABELS: Record<TipoProveedor, string> = {
+  [TipoProveedor.BODEGA]: 'Bodega',
+  [TipoProveedor.BOTELLERO]: 'Botellero',
+};
+
+export function labelTipoProveedor(tipo: TipoProveedor): string {
+  return TIPO_PROVEEDOR_LABELS[tipo];
 }
 
 export function labelTipoMovimiento(tipo: TipoMovimientoStock): string {

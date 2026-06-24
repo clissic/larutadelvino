@@ -13,7 +13,7 @@ export function labelTipoMovimiento(tipo: TipoMovimientoStock): string {
 
 export function formatCantidad(value: number): string {
   return new Intl.NumberFormat('es-AR', {
-    maximumFractionDigits: 4,
+    maximumFractionDigits: 0,
   }).format(value);
 }
 
@@ -21,8 +21,11 @@ export interface StockActualItem {
   productoId: string;
   ubicacionId: string;
   productoCodigo: string;
-  productoNombre: string;
+  linea: string;
+  descripcion: string | null;
+  presentacion: string;
   unidadBase: string;
+  categoriaNombre: string | null;
   ubicacionNombre: string;
   ubicacionTipo: string;
   cantidad: number;
@@ -40,6 +43,8 @@ export interface MovimientoStockItem {
   cantidad: number;
   motivo: string | null;
   referenciaId: string | null;
+  contraparteNombre: string | null;
+  contraparteDetalle: string | null;
   createdAt: string;
 }
 

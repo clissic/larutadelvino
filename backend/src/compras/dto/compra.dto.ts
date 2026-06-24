@@ -3,6 +3,8 @@ import {
   ArrayMinSize,
   IsArray,
   IsDateString,
+  IsEnum,
+  IsInt,
   IsNotEmpty,
   IsNumber,
   IsOptional,
@@ -11,20 +13,25 @@ import {
   Min,
   ValidateNested,
 } from 'class-validator';
+import { TipoLineaDetalle } from '../../generated/prisma/client';
 
 export class CompraDetalleDto {
   @IsUUID()
   productoId: string;
 
   @Type(() => Number)
-  @IsNumber({ maxDecimalPlaces: 4 })
-  @Min(0.0001)
+  @IsInt()
+  @Min(1)
   cantidad: number;
 
   @Type(() => Number)
   @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0)
   precioUnitario: number;
+
+  @IsEnum(TipoLineaDetalle)
+  @IsOptional()
+  tipoLinea?: TipoLineaDetalle;
 }
 
 export class CreateCompraDto {
@@ -42,6 +49,12 @@ export class CreateCompraDto {
   @Min(0)
   @IsOptional()
   descuento?: number;
+
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  @IsOptional()
+  descuentoPorcentaje?: number;
 
   @IsString()
   @IsOptional()
@@ -72,6 +85,12 @@ export class UpdateCompraDto {
   @Min(0)
   @IsOptional()
   descuento?: number;
+
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  @IsOptional()
+  descuentoPorcentaje?: number;
 
   @IsString()
   @IsOptional()

@@ -16,15 +16,9 @@ export const EMBALAJE_OPTIONS = [
   { value: 'CAJA_12_UN', label: 'Caja de 12 Un.' },
 ] as const;
 
-export const BODEGA_OPTIONS = [
-  { value: 'VUDU', label: 'VUDU' },
-  { value: 'VZ', label: 'VZ' },
-] as const;
-
 export type PresentacionProducto =
   (typeof PRESENTACION_OPTIONS)[number]['value'];
 export type EmbalajeProducto = (typeof EMBALAJE_OPTIONS)[number]['value'];
-export type BodegaProducto = (typeof BODEGA_OPTIONS)[number]['value'];
 
 export function labelPresentacion(value: string): string {
   return PRESENTACION_OPTIONS.find((o) => o.value === value)?.label ?? value;
@@ -34,8 +28,27 @@ export function labelEmbalaje(value: string): string {
   return EMBALAJE_OPTIONS.find((o) => o.value === value)?.label ?? value;
 }
 
-export function labelBodega(value: string): string {
-  return BODEGA_OPTIONS.find((o) => o.value === value)?.label ?? value;
+export interface ProductoNombreParts {
+  linea: string;
+  descripcion?: string | null;
+  presentacion: PresentacionProducto | string;
+}
+
+export function formatNombreProducto(producto: ProductoNombreParts): string {
+  return [
+    producto.linea.trim(),
+    producto.descripcion?.trim(),
+    labelPresentacion(producto.presentacion),
+  ]
+    .filter(Boolean)
+    .join(' ');
+}
+
+export function formatProductoOption(
+  codigo: string,
+  producto: ProductoNombreParts,
+): string {
+  return `${codigo} — ${formatNombreProducto(producto)}`;
 }
 
 export function formatPrecio(value: number): string {

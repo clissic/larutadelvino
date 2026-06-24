@@ -8,7 +8,7 @@ export function MainLayout() {
       <Sidebar className="d-none d-lg-flex" />
 
       <div
-        className="offcanvas-lg offcanvas-start app-sidebar-offcanvas"
+        className="offcanvas offcanvas-lg offcanvas-start app-sidebar-offcanvas"
         tabIndex={-1}
         id={SIDEBAR_OFFCANVAS_ID}
         aria-labelledby={`${SIDEBAR_OFFCANVAS_ID}-label`}

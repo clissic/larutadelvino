@@ -1,0 +1,1 @@
+ALTER TABLE "Compra" ADD COLUMN "descuentoPorcentaje" DECIMAL(5,2) NOT NULL DEFAULT 0;

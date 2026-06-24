@@ -9,7 +9,7 @@ interface ClienteDeudaCardProps {
 export function ClienteDeudaCard({ deuda, loading }: ClienteDeudaCardProps) {
   if (loading) {
     return (
-      <div className="card border-0 shadow-sm mb-4">
+      <div className="card border-0 shadow-sm app-data-table-card mb-4">
         <div className="card-body text-center py-4">
           <div className="spinner-border spinner-border-sm text-primary" role="status">
             <span className="visually-hidden">Cargando...</span>
@@ -24,8 +24,8 @@ export function ClienteDeudaCard({ deuda, loading }: ClienteDeudaCardProps) {
   }
 
   return (
-    <div className="card border-0 shadow-sm mb-4">
-      <div className="card-header bg-white">
+    <div className="card border-0 shadow-sm app-data-table-card mb-4">
+      <div className="card-header">
         <span className="fw-semibold">
           Deuda de {deuda.codigo} — {deuda.razonSocial}
         </span>
@@ -53,7 +53,7 @@ export function ClienteDeudaCard({ deuda, loading }: ClienteDeudaCardProps) {
         {deuda.ventasPendientes.length > 0 ? (
           <div className="table-responsive">
             <table className="table table-sm align-middle mb-0">
-              <thead className="table-light">
+              <thead>
                 <tr>
                   <th>Venta</th>
                   <th>Fecha</th>

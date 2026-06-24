@@ -23,6 +23,10 @@ export const ventasService = {
     return api.patch<Venta>(`/ventas/${id}`, payload);
   },
 
+  remove(id: string): Promise<{ message: string }> {
+    return api.delete<{ message: string }>(`/ventas/${id}`);
+  },
+
   confirmar(id: string): Promise<Venta> {
     return api.post<Venta>(`/ventas/${id}/confirmar`, {});
   },

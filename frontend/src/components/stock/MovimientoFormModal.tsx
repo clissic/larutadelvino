@@ -2,6 +2,12 @@ import { type FormEvent, useEffect, useState } from 'react';
 import type { Producto } from '../../services/productos.service';
 import type { MovimientoPayload, TipoMovimientoStock, UbicacionOption } from '../../types/stock';
 import { TIPO_MOVIMIENTO_OPTIONS } from '../../types/stock';
+import { formatProductoOption } from '../../types/producto';
+import {
+  parseCantidadEntera,
+  sanitizeCantidadEntera,
+  sanitizeCantidadEnteraSigned,
+} from '../../utils/cantidad';
 
 interface MovimientoFormModalProps {
   show: boolean;
@@ -53,9 +59,9 @@ export function MovimientoFormModal({
     };
 
     if (tipo === 'INVENTARIO') {
-      payload.cantidadContada = Number(cantidadContada);
+      payload.cantidadContada = parseCantidadEntera(cantidadContada);
     } else {
-      payload.cantidad = Number(cantidad);
+      payload.cantidad = Number.parseInt(cantidad, 10);
     }
 
     await onSubmit(payload);
@@ -136,7 +142,7 @@ export function MovimientoFormModal({
                     >
                       {productos.map((producto) => (
                         <option key={producto.id} value={producto.id}>
-                          {producto.codigo} — {producto.nombre}
+                          {formatProductoOption(producto.codigo, producto)}
                         </option>
                       ))}
                     </select>
@@ -151,10 +157,14 @@ export function MovimientoFormModal({
                         id="cantidadContada"
                         type="number"
                         min="0"
-                        step="0.0001"
+                        step="1"
                         className="form-control"
                         value={cantidadContada}
-                        onChange={(e) => setCantidadContada(e.target.value)}
+                        onChange={(e) =>
+                          setCantidadContada(
+                            sanitizeCantidadEntera(e.target.value),
+                          )
+                        }
                         required
                       />
                       <div className="form-text">
@@ -169,11 +179,17 @@ export function MovimientoFormModal({
                       <input
                         id="cantidadMovimiento"
                         type="number"
-                        step="0.0001"
-                        min={cantidadSigned ? undefined : '0.0001'}
+                        step="1"
+                        min={cantidadSigned ? undefined : '1'}
                         className="form-control"
                         value={cantidad}
-                        onChange={(e) => setCantidad(e.target.value)}
+                        onChange={(e) =>
+                          setCantidad(
+                            cantidadSigned
+                              ? sanitizeCantidadEnteraSigned(e.target.value)
+                              : sanitizeCantidadEntera(e.target.value),
+                          )
+                        }
                         required
                       />
                       <div className="form-text">
