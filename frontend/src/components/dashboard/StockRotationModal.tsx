@@ -4,6 +4,8 @@ import {
   formatRotacion,
   STOCK_ROTATION_BADGE,
 } from '../../types/dashboard';
+import { indicadorLabel } from '../../utils/indicador-iva';
+
 
 interface StockRotationModalProps {
   show: boolean;
@@ -92,13 +94,16 @@ export function StockRotationModal({
                     <table className="table table-sm align-middle mb-0">
                       <tbody>
                         <tr>
-                          <td>Costo de productos vendidos (CPV)</td>
+                          <td>
+                            {indicadorLabel('Costo de productos vendidos (CPV)', 'sin')}
+                          </td>
                           <td className="text-end fw-medium">
                             {formatMoneda(rotation.costOfGoodsSold)}
                           </td>
                         </tr>
                         <tr>
-                          <td>Inventario promedio</td>
+                          <td>{indicadorLabel('Inventario promedio', 'sin')}</td>
+
                           <td className="text-end fw-medium">
                             {formatMoneda(rotation.averageInventory)}
                           </td>

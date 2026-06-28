@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import {
   EstadoCompra,
+  EstadoNotaCreditoProveedor,
   EstadoPago,
   EstadoVenta,
   FormaPagoVenta,
@@ -9,14 +10,39 @@ import {
   TipoLineaDetalle,
 } from '../generated/prisma/client';
 import { isCategoriaBotellas } from '../categorias/categoria.constants';
+import {
+  averageCatalogMarginPercent,
+  calcCatalogMarginPercent,
+} from '../common/catalog-margin.utils';
+import { GrossProfitService } from '../common/gross-profit.service';
+import type { PeriodRange } from '../common/gross-profit.types';
+import { getFechaEfectivaCobranza } from '../common/caja-fecha.utils';
+import {
+  buildVentaWhere,
+  isDateInPeriod,
+  resolvePeriod,
+  toDateOnlyMs,
+  VENTA_ESTADOS_VALIDOS,
+} from '../common/period.utils';
 import { buildNombreProducto } from '../productos/producto.constants';
 import { PrismaService } from '../prisma/prisma.service';
 import {
+  AccountsPayableKpi,
+  AccountsReceivableKpi,
+  CollectionsMonthKpi,
+  CreditNotesMonthKpi,
+  CatalogMarginKpi,
   DashboardResponse,
-  GrossProfitResult,
   MonthlyFinancialSummary,
+  MonthlyHistoryItem,
+  PeriodComparison,
+  PurchasesByDayItem,
+  PurchasesMonthKpi,
   SalesByCategoryItem,
   SalesByDayItem,
+  SalesByLocationItem,
+  SalesByPaymentMethodItem,
+  StockByLocationItem,
   StockValueItem,
   StockValueByProduct,
   StockValueResult,
@@ -24,29 +50,10 @@ import {
   StockRotationLevel,
   LowStockKpi,
   OverdueCustomersKpi,
+  SupplierCreditKpi,
   TopProductItem,
+  TopSupplierItem,
 } from './dashboard.types';
-
-const VENTA_ESTADOS_VALIDOS: EstadoVenta[] = [
-  EstadoVenta.CONFIRMADA,
-  EstadoVenta.DESPACHADA,
-  EstadoVenta.ENTREGADA,
-];
-
-interface PeriodRange {
-  mes: number;
-  anio: number;
-  desde: Date;
-  hasta: Date;
-  daysInMonth: number;
-}
-
-/** Costo promedio acumulado hasta una fecha de recepción. */
-interface PurchaseCumulativePoint {
-  fechaMs: number;
-  cantidadAcumulada: number;
-  costoAcumulado: number;
-}
 
 interface DetalleMesRow {
   productoId: string;
@@ -63,16 +70,23 @@ interface DetalleMesRow {
   };
 }
 
+const FORMA_PAGO_LABELS: Record<FormaPagoVenta, string> = {
+  [FormaPagoVenta.CONTADO]: 'Contado',
+  [FormaPagoVenta.CUENTA_CORRIENTE]: 'Cuenta corriente',
+};
+
 @Injectable()
 export class DashboardService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly configService: ConfigService,
+    private readonly grossProfitService: GrossProfitService,
   ) {}
 
   async getDashboard(mes?: number, anio?: number): Promise<DashboardResponse> {
-    const period = this.resolvePeriod(mes, anio);
-    const ventaWhere = this.buildVentaWhere(period);
+    const period = resolvePeriod(mes, anio);
+    const ventaWhere = buildVentaWhere(period);
+    const compraWhere = this.buildCompraWhere(period);
 
     const [
       ventaMetrics,
@@ -82,14 +96,38 @@ export class DashboardService {
       stockMetrics,
       overdueCustomers,
       monthlyOrders,
+      purchasesMonth,
+      purchasesByDay,
+      collectionsThisMonth,
+      supplierCredit,
+      accountsPayable,
+      creditNotesThisMonth,
+      salesByLocation,
+      salesByPaymentMethod,
+      topSuppliers,
+      stockByLocation,
+      monthlyHistory,
+      catalogMargin,
     ] = await Promise.all([
       this.getVentaMetrics(ventaWhere, period),
       this.getDetallesMes(ventaWhere),
-      this.calculateGrossProfit(ventaWhere),
+      this.grossProfitService.calculateGrossProfit(ventaWhere),
       this.getAccountsReceivable(),
       this.getStockMetrics(),
       this.getOverdueCustomers(),
       this.getMonthlyOrders(ventaWhere),
+      this.getPurchasesMonth(compraWhere),
+      this.getPurchasesByDay(compraWhere, period),
+      this.getCollectionsThisMonth(period),
+      this.getSupplierCredit(),
+      this.getAccountsPayable(),
+      this.getCreditNotesThisMonth(period),
+      this.getSalesByLocation(ventaWhere),
+      this.getSalesByPaymentMethod(ventaWhere),
+      this.getTopSuppliers(compraWhere),
+      this.getStockByLocation(),
+      this.getMonthlyHistory(period),
+      this.getCatalogMargin(),
     ]);
 
     const { topProducts, salesByCategory } =
@@ -100,11 +138,56 @@ export class DashboardService {
       grossProfit.costOfGoodsSold,
     );
 
+    const overdueTotal = overdueCustomers.items.reduce(
+      (acc, item) => acc + item.overdueBalance,
+      0,
+    );
+
+    const accountsReceivableDetail: AccountsReceivableKpi = {
+      total: accountsReceivable,
+      overdue: this.roundMoney(overdueTotal),
+    };
+
+    const grossMarginPercent =
+      grossProfit.merchandiseNetSales > 0
+        ? this.roundRatio(
+            (grossProfit.grossProfit / grossProfit.merchandiseNetSales) * 100,
+          )
+        : 0;
+
+    const averageTicket =
+      ventaMetrics.ordersCurrentMonth > 0
+        ? this.roundMoney(
+            ventaMetrics.salesCurrentMonth / ventaMetrics.ordersCurrentMonth,
+          )
+        : 0;
+
+    const periodComparison = await this.getPeriodComparison(
+      period,
+      grossProfit.salesTotal,
+      grossProfit.grossProfit,
+      accountsReceivable,
+    );
+
     return {
+      period: { mes: period.mes, anio: period.anio },
       salesCurrentMonth: ventaMetrics.salesCurrentMonth,
       salesByDay: ventaMetrics.salesByDay,
       profitCurrentMonth: grossProfit.grossProfit,
+      merchandiseNetSales: grossProfit.merchandiseNetSales,
+      costOfGoodsSold: grossProfit.costOfGoodsSold,
+      grossMarginPercent,
+      averageTicket,
+      ordersCurrentMonth: ventaMetrics.ordersCurrentMonth,
       accountsReceivable,
+      accountsReceivableDetail,
+      accountsPayable,
+      collectionsThisMonth,
+      supplierCredit,
+      creditAppliedThisMonth: purchasesMonth.creditApplied,
+      creditNotesThisMonth,
+      purchasesThisMonth: purchasesMonth,
+      periodComparison,
       stockValue: stockMetrics.stockValue,
       lowStock: stockMetrics.lowStock,
       overdueCustomers,
@@ -112,6 +195,64 @@ export class DashboardService {
       stockRotation,
       topProducts,
       salesByCategory,
+      purchasesByDay,
+      salesByLocation,
+      salesByPaymentMethod,
+      stockByLocation,
+      monthlyHistory,
+      topSuppliers,
+      catalogMargin,
+    };
+  }
+
+  /**
+   * Relación compra–venta del catálogo: margen sobre costo por producto activo
+   * y promedio simple de esos porcentajes.
+   */
+  async getCatalogMargin(): Promise<CatalogMarginKpi> {
+    const productos = await this.prisma.producto.findMany({
+      where: { deletedAt: null, activo: true },
+      select: {
+        id: true,
+        codigo: true,
+        linea: true,
+        descripcion: true,
+        presentacion: true,
+        precioCompra: true,
+        precioVenta: true,
+      },
+      orderBy: [{ linea: 'asc' }, { codigo: 'asc' }],
+    });
+
+    const items = productos.map((producto) => {
+      const precioCompra = Number(producto.precioCompra);
+      const precioVenta = Number(producto.precioVenta);
+
+      return {
+        productId: producto.id,
+        productCode: producto.codigo,
+        productName: buildNombreProducto(
+          producto.linea,
+          producto.descripcion,
+          producto.presentacion,
+        ),
+        precioCompra,
+        precioVenta,
+        marginPercent: calcCatalogMarginPercent(precioCompra, precioVenta),
+      };
+    });
+
+    const eligibleCount = items.filter(
+      (item) => item.marginPercent !== null,
+    ).length;
+
+    return {
+      averageMarginPercent: averageCatalogMarginPercent(
+        items.map((item) => item.marginPercent),
+      ),
+      productCount: items.length,
+      eligibleCount,
+      items,
     };
   }
 
@@ -150,11 +291,11 @@ export class DashboardService {
     mes: number,
     anio: number,
   ): Promise<MonthlyFinancialSummary> {
-    const period = this.resolvePeriod(mes, anio);
-    const ventaWhere = this.buildVentaWhere(period);
+    const period = resolvePeriod(mes, anio);
+    const ventaWhere = buildVentaWhere(period);
 
     const [grossProfit, accountsReceivable] = await Promise.all([
-      this.calculateGrossProfit(ventaWhere),
+      this.grossProfitService.calculateGrossProfit(ventaWhere),
       this.getAccountsReceivable(),
     ]);
 
@@ -165,27 +306,10 @@ export class DashboardService {
     };
   }
 
-  private resolvePeriod(mes?: number, anio?: number): PeriodRange {
-    const now = new Date();
-    const resolvedMes = mes ?? now.getMonth() + 1;
-    const resolvedAnio = anio ?? now.getFullYear();
-    const desde = new Date(Date.UTC(resolvedAnio, resolvedMes - 1, 1));
-    const hasta = new Date(Date.UTC(resolvedAnio, resolvedMes, 0));
-    const daysInMonth = hasta.getUTCDate();
-
+  private buildCompraWhere(period: PeriodRange): Prisma.CompraWhereInput {
     return {
-      mes: resolvedMes,
-      anio: resolvedAnio,
-      desde,
-      hasta,
-      daysInMonth,
-    };
-  }
-
-  private buildVentaWhere(period: PeriodRange): Prisma.VentaWhereInput {
-    return {
-      fecha: { gte: period.desde, lte: period.hasta },
-      estado: { in: VENTA_ESTADOS_VALIDOS },
+      estado: EstadoCompra.RECIBIDA,
+      fechaRecepcion: { gte: period.desde, lte: period.hasta },
     };
   }
 
@@ -364,213 +488,6 @@ export class DashboardService {
     };
   }
 
-  /**
-   * Calcula la ganancia bruta de un período de ventas.
-   *
-   * ## Fórmula
-   *
-   * ```
-   * Ganancia Bruta = Suma ventas del período − Costo de productos vendidos (CPV)
-   *
-   * Suma ventas = Σ venta.total   (incluye descuentos de cabecera)
-   *
-   * CPV = Σ [ cantidadVendida × costoPromedio(p, fechaVenta) ]
-   *
-   * costoPromedio(p, T) = Σ compraDetalle.subtotal | fechaRecepción ≤ T
-   *                       ─────────────────────────────────────────────
-   *                       Σ compraDetalle.cantidad | fechaRecepción ≤ T
-   * ```
-   * Solo compras en estado `RECIBIDA`. Es el costo promedio ponderado **vigente**
-   * al momento de cada venta (promedio móvil por ingresos de compra, sin FIFO).
-   *
-   * ## Precisión — limitaciones conocidas
-   *
-   * 1. **Sin costo congelado en `VentaDetalle`**: el CPV se reconstruye desde
-   *    compras históricas; no refleja el costo exacto si el dato no estaba en el
-   *    sistema al confirmar la venta.
-   * 2. **Fallback `precioCompra`**: ventas anteriores a la primera compra
-   *    recibida usan el precio de compra **actual** del catálogo, no el de esa fecha.
-   * 3. **Compras manuales de stock** (`MovimientoStock` tipo COMPRA sin `Compra`)
-   *    no actualizan el costo promedio; solo entran compras formales recibidas.
-   * 4. **Descuentos de cabecera**: la suma de ventas usa `venta.total` (neto), pero
-   *    el CPV se calcula sobre cantidades vendidas al costo unitario; la ganancia
-   *    absorbe descuentos comerciales en el ingreso, no en el costo.
-   * 5. **Redondeo**: montos `Decimal` se convierten a `number`; operaciones en
-   *    coma flotante pueden generar diferencias de centavos en totales grandes.
-   * 6. **Granularidad de fecha**: se compara solo la fecha (sin hora); una compra
-   *    y una venta el mismo día se consideran simultáneas según el orden acumulado.
-   */
-  async calculateGrossProfit(
-    ventaWhere: Prisma.VentaWhereInput,
-  ): Promise<GrossProfitResult> {
-    const [salesAggregate, detalles] = await Promise.all([
-      this.prisma.venta.aggregate({
-        where: ventaWhere,
-        _sum: { total: true },
-      }),
-      this.prisma.ventaDetalle.findMany({
-        where: {
-          venta: ventaWhere,
-          tipoLinea: TipoLineaDetalle.MERCADERIA,
-        },
-        select: {
-          productoId: true,
-          cantidad: true,
-          venta: { select: { fecha: true } },
-          producto: { select: { precioCompra: true } },
-        },
-      }),
-    ]);
-
-    const productoIds = [
-      ...new Set(detalles.map((detalle) => detalle.productoId)),
-    ];
-    const purchaseHistory =
-      await this.buildPurchaseCumulativeHistory(productoIds);
-
-    let costOfGoodsSold = 0;
-
-    for (const detalle of detalles) {
-      const history = purchaseHistory.get(detalle.productoId) ?? [];
-      const averageCost = this.getAverageCostAtDate(
-        history,
-        detalle.venta.fecha,
-        Number(detalle.producto.precioCompra),
-      );
-
-      costOfGoodsSold += Number(detalle.cantidad) * averageCost;
-    }
-
-    const salesTotal = Number(salesAggregate._sum.total ?? 0);
-    const grossProfit = salesTotal - costOfGoodsSold;
-
-    return {
-      grossProfit: this.roundMoney(grossProfit),
-      salesTotal: this.roundMoney(salesTotal),
-      costOfGoodsSold: this.roundMoney(costOfGoodsSold),
-    };
-  }
-
-  /**
-   * Construye, por producto, la serie acumulada de costo promedio según compras
-   * recibidas ordenadas por `fechaRecepcion`.
-   */
-  private async buildPurchaseCumulativeHistory(
-    productoIds: string[],
-  ): Promise<Map<string, PurchaseCumulativePoint[]>> {
-    const historyByProduct = new Map<string, PurchaseCumulativePoint[]>();
-
-    if (productoIds.length === 0) {
-      return historyByProduct;
-    }
-
-    const detalles = await this.prisma.compraDetalle.findMany({
-      where: {
-        productoId: { in: productoIds },
-        tipoLinea: TipoLineaDetalle.MERCADERIA,
-        compra: {
-          estado: EstadoCompra.RECIBIDA,
-          fechaRecepcion: { not: null },
-        },
-      },
-      select: {
-        productoId: true,
-        cantidad: true,
-        subtotal: true,
-        compra: { select: { fechaRecepcion: true } },
-      },
-    });
-
-    const totalsByProductDate = new Map<
-      string,
-      Map<number, { cantidad: number; subtotal: number }>
-    >();
-
-    for (const detalle of detalles) {
-      const fechaRecepcion = detalle.compra.fechaRecepcion;
-      if (!fechaRecepcion) {
-        continue;
-      }
-
-      const fechaMs = this.toDateOnlyMs(fechaRecepcion);
-      let byDate = totalsByProductDate.get(detalle.productoId);
-
-      if (!byDate) {
-        byDate = new Map();
-        totalsByProductDate.set(detalle.productoId, byDate);
-      }
-
-      const existing = byDate.get(fechaMs) ?? { cantidad: 0, subtotal: 0 };
-      existing.cantidad += Number(detalle.cantidad);
-      existing.subtotal += Number(detalle.subtotal);
-      byDate.set(fechaMs, existing);
-    }
-
-    for (const [productoId, byDate] of totalsByProductDate) {
-      const sortedDates = [...byDate.keys()].sort((a, b) => a - b);
-      const points: PurchaseCumulativePoint[] = [];
-      let cantidadAcumulada = 0;
-      let costoAcumulado = 0;
-
-      for (const fechaMs of sortedDates) {
-        const dayTotals = byDate.get(fechaMs)!;
-        cantidadAcumulada += dayTotals.cantidad;
-        costoAcumulado += dayTotals.subtotal;
-
-        points.push({
-          fechaMs,
-          cantidadAcumulada,
-          costoAcumulado,
-        });
-      }
-
-      historyByProduct.set(productoId, points);
-    }
-
-    return historyByProduct;
-  }
-
-  /**
-   * Obtiene el costo promedio ponderado vigente en la fecha de la venta.
-   */
-  private getAverageCostAtDate(
-    history: PurchaseCumulativePoint[],
-    saleDate: Date,
-    fallbackCost: number,
-  ): number {
-    const saleMs = this.toDateOnlyMs(saleDate);
-    let lastPoint: PurchaseCumulativePoint | null = null;
-
-    for (const point of history) {
-      if (point.fechaMs <= saleMs && point.cantidadAcumulada > 0) {
-        lastPoint = point;
-        continue;
-      }
-
-      if (point.fechaMs > saleMs) {
-        break;
-      }
-    }
-
-    if (lastPoint) {
-      return lastPoint.costoAcumulado / lastPoint.cantidadAcumulada;
-    }
-
-    return fallbackCost;
-  }
-
-  private toDateOnlyMs(date: Date): number {
-    return Date.UTC(
-      date.getUTCFullYear(),
-      date.getUTCMonth(),
-      date.getUTCDate(),
-    );
-  }
-
-  private roundMoney(value: number): number {
-    return Math.round(value * 100) / 100;
-  }
-
   private async getAccountsReceivable(): Promise<number> {
     const result = await this.prisma.cliente.aggregate({
       where: {
@@ -706,12 +623,11 @@ export class DashboardService {
    *
    * **Costo promedio ponderado** (por producto `p`):
    * ```
-   * costoPromedio(p) = Σ (cantidadᵢ × precioUnitarioᵢ) / Σ cantidadᵢ
-   *                    = Σ compraDetalle.subtotal / Σ compraDetalle.cantidad
+   * costoPromedio(p) = costo acumulado de compras recibidas / cantidad acumulada
    * ```
-   * Solo se consideran líneas de compras en estado `RECIBIDA`.
-   * Si el producto no tiene compras recibidas, se usa `Producto.precioCompra`
-   * como costo de referencia.
+   * Los subtotales de línea se ajustan con descuentos/créditos de cabecera de la
+   * compra (misma lógica que el CPV). Solo compras `RECIBIDA`.
+   * Si no hay historial, se usa `precioCompra` del catálogo convertido a s/IVA.
    *
    * **Valor del stock** (total):
    * ```
@@ -731,16 +647,8 @@ export class DashboardService {
 
     const productoIds = stockGrouped.map((item) => item.productoId);
 
-    const [costGrouped, productos] = await Promise.all([
-      this.prisma.compraDetalle.groupBy({
-        by: ['productoId'],
-        where: {
-          productoId: { in: productoIds },
-          tipoLinea: TipoLineaDetalle.MERCADERIA,
-          compra: { estado: EstadoCompra.RECIBIDA },
-        },
-        _sum: { cantidad: true, subtotal: true },
-      }),
+    const [purchaseHistory, productos] = await Promise.all([
+      this.grossProfitService.getPurchaseHistoryForProducts(productoIds),
       this.prisma.producto.findMany({
         where: {
           id: { in: productoIds },
@@ -755,11 +663,7 @@ export class DashboardService {
       }),
     ]);
 
-    const averageCostByProduct = this.buildAverageCostMap(
-      costGrouped,
-      productos,
-    );
-
+    const costAsOf = new Date();
     const byProduct: StockValueByProduct[] = [];
     let stockValue = 0;
 
@@ -774,9 +678,12 @@ export class DashboardService {
         continue;
       }
 
-      const averageCost =
-        averageCostByProduct.get(item.productoId) ??
-        Number(producto.precioCompra);
+      const history = purchaseHistory.get(item.productoId) ?? [];
+      const averageCost = this.grossProfitService.getAverageCostAtDate(
+        history,
+        costAsOf,
+        Number(producto.precioCompra),
+      );
       const value = stockActual * averageCost;
 
       stockValue += value;
@@ -853,44 +760,6 @@ export class DashboardService {
   }
 
   /**
-   * Arma el mapa de costo promedio ponderado por producto a partir de
-   * compras recibidas. Productos sin compras no se incluyen (fallback en
-   * `calculateStockValue` con `precioCompra`).
-   */
-  private buildAverageCostMap(
-    costGrouped: {
-      productoId: string;
-      _sum: { cantidad: Prisma.Decimal | null; subtotal: Prisma.Decimal | null };
-    }[],
-    productos: { id: string; precioCompra: Prisma.Decimal }[],
-  ): Map<string, number> {
-    const fallbackByProduct = new Map(
-      productos.map((producto) => [producto.id, Number(producto.precioCompra)]),
-    );
-
-    const averageCostByProduct = new Map<string, number>();
-
-    for (const row of costGrouped) {
-      const totalCantidad = Number(row._sum.cantidad ?? 0);
-      const totalSubtotal = Number(row._sum.subtotal ?? 0);
-
-      if (totalCantidad > 0) {
-        averageCostByProduct.set(
-          row.productoId,
-          totalSubtotal / totalCantidad,
-        );
-      } else {
-        const fallback = fallbackByProduct.get(row.productoId);
-        if (fallback !== undefined) {
-          averageCostByProduct.set(row.productoId, fallback);
-        }
-      }
-    }
-
-    return averageCostByProduct;
-  }
-
-  /**
    * Rotación de stock del período.
    *
    * ```
@@ -918,7 +787,7 @@ export class DashboardService {
 
     const now = new Date();
     const periodEnd =
-      this.toDateOnlyMs(now) <= this.toDateOnlyMs(period.hasta)
+      toDateOnlyMs(now) <= toDateOnlyMs(period.hasta)
         ? now
         : period.hasta;
 
@@ -990,7 +859,7 @@ export class DashboardService {
     const productoIds = stockGrouped.map((item) => item.productoId);
 
     const [purchaseHistory, productos] = await Promise.all([
-      this.buildPurchaseCumulativeHistory(productoIds),
+      this.grossProfitService.getPurchaseHistoryForProducts(productoIds),
       this.prisma.producto.findMany({
         where: {
           id: { in: productoIds },
@@ -1019,7 +888,7 @@ export class DashboardService {
       }
 
       const history = purchaseHistory.get(item.productoId) ?? [];
-      const averageCost = this.getAverageCostAtDate(
+      const averageCost = this.grossProfitService.getAverageCostAtDate(
         history,
         costAsOf,
         Number(producto.precioCompra),
@@ -1137,6 +1006,638 @@ export class DashboardService {
       creditDays: diasCredito,
       items,
     };
+  }
+
+  private async getPurchasesMonth(
+    compraWhere: Prisma.CompraWhereInput,
+  ): Promise<PurchasesMonthKpi> {
+    const compras = await this.prisma.compra.findMany({
+      where: compraWhere,
+      select: {
+        id: true,
+        fechaRecepcion: true,
+        subtotal: true,
+        total: true,
+        creditoAplicado: true,
+        proveedor: { select: { razonSocial: true } },
+      },
+      orderBy: [{ fechaRecepcion: 'desc' }, { createdAt: 'desc' }],
+    });
+
+    let subtotal = 0;
+    let total = 0;
+    let creditApplied = 0;
+
+    const items = compras.map((compra) => {
+      const compraSubtotal = Number(compra.subtotal);
+      const compraTotal = Number(compra.total);
+      const compraCredito = Number(compra.creditoAplicado);
+
+      subtotal += compraSubtotal;
+      total += compraTotal;
+      creditApplied += compraCredito;
+
+      return {
+        purchaseId: compra.id,
+        date: this.formatDateKey(compra.fechaRecepcion ?? new Date()),
+        supplierName: compra.proveedor.razonSocial,
+        total: compraTotal,
+        creditApplied: compraCredito,
+      };
+    });
+
+    return {
+      count: items.length,
+      subtotal: this.roundMoney(subtotal),
+      total: this.roundMoney(total),
+      creditApplied: this.roundMoney(creditApplied),
+      items,
+    };
+  }
+
+  private async getPurchasesByDay(
+    compraWhere: Prisma.CompraWhereInput,
+    period: PeriodRange,
+  ): Promise<PurchasesByDayItem[]> {
+    const porFecha = await this.prisma.compra.groupBy({
+      by: ['fechaRecepcion'],
+      where: compraWhere,
+      _sum: { total: true },
+      _count: true,
+      orderBy: { fechaRecepcion: 'asc' },
+    });
+
+    const totalsByDay = new Map<
+      string,
+      { total: number; purchases: number }
+    >();
+
+    for (const row of porFecha) {
+      if (!row.fechaRecepcion) {
+        continue;
+      }
+
+      const key = this.formatDateKey(row.fechaRecepcion);
+      totalsByDay.set(key, {
+        total: Number(row._sum.total ?? 0),
+        purchases: row._count,
+      });
+    }
+
+    const purchasesByDay: PurchasesByDayItem[] = [];
+
+    for (let day = 1; day <= period.daysInMonth; day += 1) {
+      const date = new Date(Date.UTC(period.anio, period.mes - 1, day));
+      const dateKey = this.formatDateKey(date);
+      const values = totalsByDay.get(dateKey) ?? { total: 0, purchases: 0 };
+
+      purchasesByDay.push({
+        date: dateKey,
+        day,
+        total: values.total,
+        purchases: values.purchases,
+      });
+    }
+
+    return purchasesByDay;
+  }
+
+  private async getCollectionsThisMonth(
+    period: PeriodRange,
+  ): Promise<CollectionsMonthKpi> {
+    const cobros = await this.prisma.cobranza.findMany({
+      select: {
+        fecha: true,
+        fechaCobroCheque: true,
+        medioPago: true,
+        montoTotal: true,
+      },
+    });
+
+    const enPeriodo = cobros.filter((cobro) =>
+      isDateInPeriod(getFechaEfectivaCobranza(cobro), period),
+    );
+
+    return {
+      total: enPeriodo.reduce((acc, cobro) => acc + Number(cobro.montoTotal), 0),
+      count: enPeriodo.length,
+    };
+  }
+
+  private async getSupplierCredit(): Promise<SupplierCreditKpi> {
+    const proveedores = await this.prisma.proveedor.findMany({
+      where: {
+        deletedAt: null,
+        activo: true,
+        credito: { gt: 0 },
+      },
+      select: {
+        id: true,
+        codigo: true,
+        razonSocial: true,
+        credito: true,
+      },
+      orderBy: { credito: 'desc' },
+    });
+
+    const items = proveedores.map((proveedor) => ({
+      supplierId: proveedor.id,
+      supplierCode: proveedor.codigo,
+      supplierName: proveedor.razonSocial,
+      credit: Number(proveedor.credito),
+    }));
+
+    const total = items.reduce((acc, item) => acc + item.credit, 0);
+
+    return {
+      total: this.roundMoney(total),
+      items,
+    };
+  }
+
+  private async getAccountsPayable(): Promise<AccountsPayableKpi> {
+    const diasCredito = this.configService.get<number>(
+      'dashboard.diasCredito',
+      30,
+    );
+
+    const proveedores = await this.prisma.proveedor.findMany({
+      where: {
+        deletedAt: null,
+        saldoCuentaCorriente: { gt: 0 },
+      },
+      select: {
+        id: true,
+        codigo: true,
+        razonSocial: true,
+        saldoCuentaCorriente: true,
+      },
+      orderBy: { saldoCuentaCorriente: 'desc' },
+    });
+
+    const items = proveedores.map((proveedor) => ({
+      supplierId: proveedor.id,
+      supplierCode: proveedor.codigo,
+      supplierName: proveedor.razonSocial,
+      balance: Number(proveedor.saldoCuentaCorriente),
+    }));
+
+    const total = items.reduce((acc, item) => acc + item.balance, 0);
+
+    const fechaLimite = new Date();
+    fechaLimite.setHours(0, 0, 0, 0);
+    fechaLimite.setDate(fechaLimite.getDate() - diasCredito);
+
+    const comprasVencidas = await this.prisma.compra.findMany({
+      where: {
+        estado: EstadoCompra.RECIBIDA,
+        OR: [
+          { fechaRecepcion: { lt: fechaLimite } },
+          { fechaRecepcion: null, fecha: { lt: fechaLimite } },
+        ],
+        proveedor: {
+          deletedAt: null,
+          saldoCuentaCorriente: { gt: 0 },
+        },
+      },
+      select: { proveedorId: true },
+      distinct: ['proveedorId'],
+    });
+
+    const overdueSupplierIds = comprasVencidas.map(
+      (compra) => compra.proveedorId,
+    );
+    const overdueProveedores =
+      overdueSupplierIds.length > 0
+        ? await this.prisma.proveedor.findMany({
+            where: { id: { in: overdueSupplierIds }, deletedAt: null },
+            select: {
+              id: true,
+              codigo: true,
+              razonSocial: true,
+              saldoCuentaCorriente: true,
+            },
+          })
+        : [];
+
+    const overdueItems = overdueProveedores
+      .map((proveedor) => ({
+        supplierId: proveedor.id,
+        supplierCode: proveedor.codigo,
+        supplierName: proveedor.razonSocial,
+        balance: Number(proveedor.saldoCuentaCorriente),
+      }))
+      .filter((item) => item.balance > 0)
+      .sort((a, b) => b.balance - a.balance);
+
+    const overdue = overdueItems.reduce((acc, item) => acc + item.balance, 0);
+
+    return {
+      total: this.roundMoney(total),
+      overdue: this.roundMoney(overdue),
+      items,
+      overdueItems,
+    };
+  }
+
+  private async getCreditNotesThisMonth(
+    period: PeriodRange,
+  ): Promise<CreditNotesMonthKpi> {
+    const result = await this.prisma.notaCreditoProveedor.aggregate({
+      where: {
+        estado: EstadoNotaCreditoProveedor.CONFIRMADA,
+        fecha: { gte: period.desde, lte: period.hasta },
+      },
+      _sum: { subtotal: true },
+      _count: true,
+    });
+
+    return {
+      count: result._count,
+      subtotal: Number(result._sum.subtotal ?? 0),
+    };
+  }
+
+  private async getSalesByLocation(
+    ventaWhere: Prisma.VentaWhereInput,
+  ): Promise<SalesByLocationItem[]> {
+    const porUbicacion = await this.prisma.venta.groupBy({
+      by: ['ubicacionOrigenId'],
+      where: ventaWhere,
+      _sum: { total: true },
+      _count: true,
+    });
+
+    if (porUbicacion.length === 0) {
+      return [];
+    }
+
+    const ubicacionIds = porUbicacion.map((row) => row.ubicacionOrigenId);
+    const ubicaciones = await this.prisma.ubicacion.findMany({
+      where: { id: { in: ubicacionIds }, deletedAt: null },
+      select: { id: true, nombre: true },
+    });
+
+    const ubicacionMap = new Map(
+      ubicaciones.map((ubicacion) => [ubicacion.id, ubicacion.nombre]),
+    );
+
+    const items = porUbicacion
+      .map((row) => ({
+        locationId: row.ubicacionOrigenId,
+        locationName:
+          ubicacionMap.get(row.ubicacionOrigenId) ?? 'Sin ubicación',
+        total: Number(row._sum.total ?? 0),
+        orders: row._count,
+        percentage: 0,
+      }))
+      .sort((a, b) => b.total - a.total);
+
+    const salesTotal = items.reduce((acc, item) => acc + item.total, 0);
+
+    return items.map((item) => ({
+      ...item,
+      percentage:
+        salesTotal > 0
+          ? this.roundRatio((item.total / salesTotal) * 100)
+          : 0,
+    }));
+  }
+
+  private async getSalesByPaymentMethod(
+    ventaWhere: Prisma.VentaWhereInput,
+  ): Promise<SalesByPaymentMethodItem[]> {
+    const porFormaPago = await this.prisma.venta.groupBy({
+      by: ['formaPago'],
+      where: {
+        ...ventaWhere,
+        formaPago: { not: null },
+      },
+      _sum: { total: true },
+      _count: true,
+    });
+
+    const items = porFormaPago
+      .filter((row) => row.formaPago !== null)
+      .map((row) => ({
+        paymentMethod: row.formaPago!,
+        paymentMethodLabel: FORMA_PAGO_LABELS[row.formaPago!],
+        total: Number(row._sum.total ?? 0),
+        orders: row._count,
+        percentage: 0,
+      }))
+      .sort((a, b) => b.total - a.total);
+
+    const salesTotal = items.reduce((acc, item) => acc + item.total, 0);
+
+    return items.map((item) => ({
+      ...item,
+      percentage:
+        salesTotal > 0
+          ? this.roundRatio((item.total / salesTotal) * 100)
+          : 0,
+    }));
+  }
+
+  private async getTopSuppliers(
+    compraWhere: Prisma.CompraWhereInput,
+  ): Promise<TopSupplierItem[]> {
+    const compras = await this.prisma.compra.findMany({
+      where: compraWhere,
+      select: {
+        total: true,
+        proveedorId: true,
+        proveedor: { select: { codigo: true, razonSocial: true } },
+      },
+    });
+
+    const totalsBySupplier = new Map<
+      string,
+      { supplierCode: string; supplierName: string; total: number }
+    >();
+
+    for (const compra of compras) {
+      const existing = totalsBySupplier.get(compra.proveedorId);
+
+      if (existing) {
+        existing.total += Number(compra.total);
+      } else {
+        totalsBySupplier.set(compra.proveedorId, {
+          supplierCode: compra.proveedor.codigo,
+          supplierName: compra.proveedor.razonSocial,
+          total: Number(compra.total),
+        });
+      }
+    }
+
+    return [...totalsBySupplier.entries()]
+      .map(([supplierId, supplier]) => ({
+        supplierId,
+        supplierCode: supplier.supplierCode,
+        supplierName: supplier.supplierName,
+        total: this.roundMoney(supplier.total),
+      }))
+      .sort((a, b) => b.total - a.total)
+      .slice(0, 10);
+  }
+
+  private async getStockByLocation(): Promise<StockByLocationItem[]> {
+    const stockGrouped = await this.prisma.movimientoStock.groupBy({
+      by: ['productoId', 'ubicacionId'],
+      _sum: { cantidad: true },
+    });
+
+    if (stockGrouped.length === 0) {
+      return [];
+    }
+
+    const productoIds = [...new Set(stockGrouped.map((item) => item.productoId))];
+    const ubicacionIds = [
+      ...new Set(stockGrouped.map((item) => item.ubicacionId)),
+    ];
+
+    const [purchaseHistory, productos, ubicaciones] = await Promise.all([
+      this.grossProfitService.getPurchaseHistoryForProducts(productoIds),
+      this.prisma.producto.findMany({
+        where: {
+          id: { in: productoIds },
+          deletedAt: null,
+          activo: true,
+        },
+        select: {
+          id: true,
+          precioCompra: true,
+          categoria: { select: { nombre: true } },
+        },
+      }),
+      this.prisma.ubicacion.findMany({
+        where: { id: { in: ubicacionIds }, deletedAt: null },
+        select: { id: true, nombre: true },
+      }),
+    ]);
+
+    const costAsOf = new Date();
+    const ubicacionMap = new Map(
+      ubicaciones.map((ubicacion) => [ubicacion.id, ubicacion.nombre]),
+    );
+
+    const valueByLocation = new Map<string, number>();
+
+    for (const item of stockGrouped) {
+      const producto = productos.find((p) => p.id === item.productoId);
+      if (!producto || isCategoriaBotellas(producto.categoria?.nombre)) {
+        continue;
+      }
+
+      const stockActual = Number(item._sum.cantidad ?? 0);
+      if (stockActual <= 0) {
+        continue;
+      }
+
+      const history = purchaseHistory.get(item.productoId) ?? [];
+      const averageCost = this.grossProfitService.getAverageCostAtDate(
+        history,
+        costAsOf,
+        Number(producto.precioCompra),
+      );
+      const value = stockActual * averageCost;
+
+      valueByLocation.set(
+        item.ubicacionId,
+        (valueByLocation.get(item.ubicacionId) ?? 0) + value,
+      );
+    }
+
+    const items = [...valueByLocation.entries()]
+      .map(([locationId, value]) => ({
+        locationId,
+        locationName: ubicacionMap.get(locationId) ?? 'Sin ubicación',
+        value: this.roundMoney(value),
+        percentage: 0,
+      }))
+      .sort((a, b) => b.value - a.value);
+
+    const totalValue = items.reduce((acc, item) => acc + item.value, 0);
+
+    return items.map((item) => ({
+      ...item,
+      percentage:
+        totalValue > 0 ? this.roundRatio((item.value / totalValue) * 100) : 0,
+    }));
+  }
+
+  private async getMonthlyHistory(
+    period: PeriodRange,
+  ): Promise<MonthlyHistoryItem[]> {
+    const monthsToShow = 12;
+    const anchor = new Date(Date.UTC(period.anio, period.mes - 1, 1));
+    const monthRanges: { mes: number; anio: number; desde: Date; hasta: Date }[] =
+      [];
+
+    for (let offset = monthsToShow - 1; offset >= 0; offset -= 1) {
+      const date = new Date(anchor);
+      date.setUTCMonth(date.getUTCMonth() - offset);
+      const mes = date.getUTCMonth() + 1;
+      const anio = date.getUTCFullYear();
+      const desde = new Date(Date.UTC(anio, mes - 1, 1));
+      const hasta = new Date(Date.UTC(anio, mes, 0));
+
+      monthRanges.push({ mes, anio, desde, hasta });
+    }
+
+    const snapshots = await this.prisma.resumenMensual.findMany({
+      where: {
+        OR: monthRanges.map((range) => ({ mes: range.mes, anio: range.anio })),
+      },
+    });
+
+    const snapshotMap = new Map(
+      snapshots.map((snapshot) => [
+        `${snapshot.anio}-${snapshot.mes}`,
+        snapshot,
+      ]),
+    );
+
+    const history: MonthlyHistoryItem[] = [];
+
+    for (const range of monthRanges) {
+      const isCurrentMonth =
+        range.mes === period.mes && range.anio === period.anio;
+      const key = `${range.anio}-${range.mes}`;
+      const snapshot = snapshotMap.get(key);
+
+      if (isCurrentMonth) {
+        const ventaWhere = buildVentaWhere({
+          ...period,
+          desde: range.desde,
+          hasta: range.hasta,
+        });
+        const [grossProfit, accountsReceivable] = await Promise.all([
+          this.grossProfitService.calculateGrossProfit(ventaWhere),
+          this.getAccountsReceivable(),
+        ]);
+
+        history.push({
+          mes: range.mes,
+          anio: range.anio,
+          label: this.formatMonthLabel(range.mes, range.anio),
+          salesTotal: grossProfit.salesTotal,
+          grossProfit: grossProfit.grossProfit,
+          accountsReceivable,
+          isCurrentMonth: true,
+        });
+        continue;
+      }
+
+      if (snapshot) {
+        history.push({
+          mes: range.mes,
+          anio: range.anio,
+          label: this.formatMonthLabel(range.mes, range.anio),
+          salesTotal: Number(snapshot.ventasTotal),
+          grossProfit: Number(snapshot.gananciaBruta),
+          accountsReceivable: Number(snapshot.cuentasPorCobrar),
+          isCurrentMonth: false,
+        });
+        continue;
+      }
+
+      const ventaWhere = {
+        fecha: { gte: range.desde, lte: range.hasta },
+        estado: { in: VENTA_ESTADOS_VALIDOS },
+      };
+      const grossProfit = await this.grossProfitService.calculateGrossProfit(ventaWhere);
+
+      history.push({
+        mes: range.mes,
+        anio: range.anio,
+        label: this.formatMonthLabel(range.mes, range.anio),
+        salesTotal: grossProfit.salesTotal,
+        grossProfit: grossProfit.grossProfit,
+        accountsReceivable: 0,
+        isCurrentMonth: false,
+      });
+    }
+
+    return history;
+  }
+
+  private async getPeriodComparison(
+    period: PeriodRange,
+    salesTotal: number,
+    grossProfit: number,
+    accountsReceivable: number,
+  ): Promise<PeriodComparison> {
+    const previousAnchor = new Date(
+      Date.UTC(period.anio, period.mes - 1, 1),
+    );
+    previousAnchor.setUTCMonth(previousAnchor.getUTCMonth() - 1);
+
+    const previousMes = previousAnchor.getUTCMonth() + 1;
+    const previousAnio = previousAnchor.getUTCFullYear();
+
+    const snapshot = await this.prisma.resumenMensual.findUnique({
+      where: { mes_anio: { mes: previousMes, anio: previousAnio } },
+    });
+
+    if (!snapshot) {
+      const previousPeriod = resolvePeriod(previousMes, previousAnio);
+      const ventaWhere = buildVentaWhere(previousPeriod);
+      const previousGrossProfit =
+        await this.grossProfitService.calculateGrossProfit(ventaWhere);
+
+      return {
+        previousMes,
+        previousAnio,
+        salesChangePercent: this.calcChangePercent(
+          salesTotal,
+          previousGrossProfit.salesTotal,
+        ),
+        profitChangePercent: this.calcChangePercent(
+          grossProfit,
+          previousGrossProfit.grossProfit,
+        ),
+        accountsReceivableChangePercent: null,
+      };
+    }
+
+    return {
+      previousMes,
+      previousAnio,
+      salesChangePercent: this.calcChangePercent(
+        salesTotal,
+        Number(snapshot.ventasTotal),
+      ),
+      profitChangePercent: this.calcChangePercent(
+        grossProfit,
+        Number(snapshot.gananciaBruta),
+      ),
+      accountsReceivableChangePercent: this.calcChangePercent(
+        accountsReceivable,
+        Number(snapshot.cuentasPorCobrar),
+      ),
+    };
+  }
+
+  private calcChangePercent(current: number, previous: number): number | null {
+    if (previous === 0) {
+      return current > 0 ? 100 : null;
+    }
+
+    return this.roundRatio(((current - previous) / previous) * 100);
+  }
+
+  private formatMonthLabel(mes: number, anio: number): string {
+    const date = new Date(Date.UTC(anio, mes - 1, 1));
+    return new Intl.DateTimeFormat('es-AR', {
+      month: 'short',
+      year: '2-digit',
+      timeZone: 'UTC',
+    }).format(date);
+  }
+
+  private roundMoney(value: number): number {
+    return Math.round(value * 100) / 100;
   }
 
   private formatDateKey(date: Date): string {

@@ -7,8 +7,8 @@ import {
   Post,
   Query,
 } from '@nestjs/common';
-import { RolUsuario } from '../generated/prisma/client';
 import { Roles } from '../auth/decorators/auth.decorators';
+import { ROLES_WRITE_COBRANZAS } from '../auth/permissions';
 import { CobranzasService } from './cobranzas.service';
 import { CreateCobranzaDto } from './dto/cobranza.dto';
 
@@ -36,7 +36,7 @@ export class CobranzasController {
     return this.cobranzasService.findOne(id);
   }
 
-  @Roles(RolUsuario.ADMIN, RolUsuario.VENDEDOR)
+  @Roles(...ROLES_WRITE_COBRANZAS)
   @Post()
   create(@Body() dto: CreateCobranzaDto) {
     return this.cobranzasService.create(dto);

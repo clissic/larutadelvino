@@ -51,6 +51,12 @@ export function CobranzaDetailModal({
                   <div className="text-muted small">Medio de pago</div>
                   <div>{labelMedioPago(cobranza.medioPago)}</div>
                 </div>
+                {cobranza.medioPago === 'CHEQUE' && cobranza.fechaCobroCheque ? (
+                  <div className="col-md-3">
+                    <div className="text-muted small">Fecha cobro cheque</div>
+                    <div>{formatFecha(cobranza.fechaCobroCheque)}</div>
+                  </div>
+                ) : null}
                 <div className="col-md-6">
                   <div className="text-muted small">Monto total</div>
                   <div className="fs-5 fw-semibold">

@@ -8,8 +8,8 @@ import {
   Patch,
   Post,
 } from '@nestjs/common';
-import { RolUsuario } from '../generated/prisma/client';
 import { Roles } from '../auth/decorators/auth.decorators';
+import { ROLES_WRITE_VENTAS } from '../auth/permissions';
 import { ConfirmarVentaDto, CreateVentaDto, UpdateVentaDto } from './dto/venta.dto';
 import { VentasService } from './ventas.service';
 
@@ -37,13 +37,13 @@ export class VentasController {
     return this.ventasService.findOne(id);
   }
 
-  @Roles(RolUsuario.ADMIN, RolUsuario.VENDEDOR)
+  @Roles(...ROLES_WRITE_VENTAS)
   @Post()
   create(@Body() dto: CreateVentaDto) {
     return this.ventasService.create(dto);
   }
 
-  @Roles(RolUsuario.ADMIN, RolUsuario.VENDEDOR)
+  @Roles(...ROLES_WRITE_VENTAS)
   @Patch(':id')
   update(
     @Param('id', ParseUUIDPipe) id: string,
@@ -52,13 +52,13 @@ export class VentasController {
     return this.ventasService.update(id, dto);
   }
 
-  @Roles(RolUsuario.ADMIN, RolUsuario.VENDEDOR)
+  @Roles(...ROLES_WRITE_VENTAS)
   @Delete(':id')
   remove(@Param('id', ParseUUIDPipe) id: string) {
     return this.ventasService.remove(id);
   }
 
-  @Roles(RolUsuario.ADMIN, RolUsuario.VENDEDOR)
+  @Roles(...ROLES_WRITE_VENTAS)
   @Post(':id/confirmar')
   confirmar(
     @Param('id', ParseUUIDPipe) id: string,
@@ -67,7 +67,7 @@ export class VentasController {
     return this.ventasService.confirmar(id, dto);
   }
 
-  @Roles(RolUsuario.ADMIN, RolUsuario.VENDEDOR)
+  @Roles(...ROLES_WRITE_VENTAS)
   @Post(':id/cancelar')
   cancelar(@Param('id', ParseUUIDPipe) id: string) {
     return this.ventasService.cancelar(id);

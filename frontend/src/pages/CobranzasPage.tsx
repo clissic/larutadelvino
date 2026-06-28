@@ -5,6 +5,7 @@ import { CobranzaFormModal } from '../components/cobranzas/CobranzaFormModal';
 import { CobranzasTable } from '../components/cobranzas/CobranzasTable';
 import { PageHeader } from '../components/ui/PagePlaceholder';
 import { useAuth } from '../context/AuthContext';
+import { canWriteCobranzas } from '../lib/permissions';
 import { ApiError } from '../services/api';
 import { cobranzasService } from '../services/cobranzas.service';
 import type {
@@ -14,9 +15,13 @@ import type {
   CobranzaPayload,
 } from '../types/cobranza';
 
-export function CobranzasPage() {
+interface CobranzasPageProps {
+  embedded?: boolean;
+}
+
+export function CobranzasPage({ embedded = false }: CobranzasPageProps) {
   const { user } = useAuth();
-  const canEdit = user?.rol === 'ADMIN' || user?.rol === 'VENDEDOR';
+  const canEdit = canWriteCobranzas(user?.rol);
 
   const [clientes, setClientes] = useState<ClienteOption[]>([]);
   const [clienteId, setClienteId] = useState('');
@@ -145,22 +150,38 @@ export function CobranzasPage() {
 
   return (
     <>
-      <PageHeader
-        title="Cobranzas"
-        description="Pagos recibidos de clientes"
-      >
-        {canEdit ? (
-          <button
-            type="button"
-            className="btn btn-primary"
-            onClick={openForm}
-            disabled={!clienteId || loadingDeuda}
-          >
-            <i className="bi bi-plus-lg me-2" />
-            Registrar cobro
-          </button>
-        ) : null}
-      </PageHeader>
+      {!embedded ? (
+        <PageHeader
+          title="Cobranzas"
+          description="Pagos recibidos de clientes"
+        >
+          {canEdit ? (
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={openForm}
+              disabled={!clienteId || loadingDeuda}
+            >
+              <i className="bi bi-plus-lg me-2" />
+              Registrar cobro
+            </button>
+          ) : null}
+        </PageHeader>
+      ) : (
+        <div className="d-flex justify-content-end mb-3">
+          {canEdit ? (
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={openForm}
+              disabled={!clienteId || loadingDeuda}
+            >
+              <i className="bi bi-plus-lg me-2" />
+              Registrar cobro
+            </button>
+          ) : null}
+        </div>
+      )}
 
       {error ? (
         <div className="alert alert-danger" role="alert">

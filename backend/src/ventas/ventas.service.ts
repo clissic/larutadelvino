@@ -4,6 +4,7 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import {
   ConceptoCuentaCorriente,
   EstadoPago,
@@ -33,7 +34,10 @@ import { mapVenta, ventaSelect } from './ventas.mapper';
 
 @Injectable()
 export class VentasService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly configService: ConfigService,
+  ) {}
 
   async findAll() {
     const ventas = await this.prisma.venta.findMany({
@@ -229,28 +233,44 @@ export class VentasService {
 
       for (const detalle of ventaDb.detalles) {
         const factor = cantidadMovimientoVenta(detalle.tipoLinea);
-        const cantidadMovimiento =
-          factor === -1
-            ? detalle.cantidad.mul(-1)
-            : detalle.cantidad;
 
-        await tx.movimientoStock.create({
-          data: {
-            productoId: detalle.productoId,
-            ubicacionId: ventaDb.ubicacionOrigenId,
-            tipo: TipoMovimientoStock.VENTA,
-            cantidad: cantidadMovimiento,
-            referenciaId: ventaDb.id,
-            motivo: `Venta ${ventaDb.numero}`,
-            fecha: new Date(),
-          },
-        });
+        if (factor !== null) {
+          const cantidadMovimiento =
+            factor === -1
+              ? detalle.cantidad.mul(-1)
+              : detalle.cantidad;
 
-        if (detalle.tipoLinea === TipoLineaDetalle.MERCADERIA) {
-          await tx.producto.update({
-            where: { id: detalle.productoId },
-            data: { precioVenta: detalle.precioUnitario },
+          await tx.movimientoStock.create({
+            data: {
+              productoId: detalle.productoId,
+              ubicacionId: ventaDb.ubicacionOrigenId,
+              tipo: TipoMovimientoStock.VENTA,
+              cantidad: cantidadMovimiento,
+              referenciaId: ventaDb.id,
+              motivo: `Venta ${ventaDb.numero}`,
+              fecha: new Date(),
+            },
           });
+        }
+
+        if (
+          detalle.tipoLinea === TipoLineaDetalle.MERCADERIA ||
+          detalle.tipoLinea === TipoLineaDetalle.ENVASE_VENDIDO
+        ) {
+          const productoDb = await tx.producto.findUnique({
+            where: { id: detalle.productoId },
+            select: { precioVenta: true },
+          });
+
+          if (
+            productoDb &&
+            Number(detalle.precioUnitario) <= Number(productoDb.precioVenta)
+          ) {
+            await tx.producto.update({
+              where: { id: detalle.productoId },
+              data: { precioVenta: detalle.precioUnitario },
+            });
+          }
         }
       }
 
@@ -388,10 +408,27 @@ export class VentasService {
       productoNombre: string;
     }>,
   ): Promise<void> {
+    const agrupados = new Map<
+      string,
+      { cantidad: number; productoNombre: string }
+    >();
+
     for (const detalle of detalles) {
+      const existente = agrupados.get(detalle.productoId);
+      if (existente) {
+        existente.cantidad += detalle.cantidad;
+      } else {
+        agrupados.set(detalle.productoId, {
+          cantidad: detalle.cantidad,
+          productoNombre: detalle.productoNombre,
+        });
+      }
+    }
+
+    for (const [productoId, { cantidad, productoNombre }] of agrupados) {
       const result = await this.prisma.movimientoStock.aggregate({
         where: {
-          productoId: detalle.productoId,
+          productoId,
           ubicacionId,
         },
         _sum: { cantidad: true },
@@ -399,9 +436,9 @@ export class VentasService {
 
       const disponible = Number(result._sum.cantidad ?? 0);
 
-      if (disponible < detalle.cantidad) {
+      if (disponible < cantidad) {
         throw new ConflictException(
-          `Stock insuficiente para "${detalle.productoNombre}". Disponible: ${disponible}`,
+          `Stock insuficiente para "${productoNombre}". Disponible: ${disponible}, solicitado: ${cantidad}`,
         );
       }
     }
@@ -412,7 +449,12 @@ export class VentasService {
     descuentoMonto: number,
     descuentoPorcentaje: number,
   ) {
-    return calcularTotalesDocumento(detalles, descuentoMonto, descuentoPorcentaje);
+    return calcularTotalesDocumento(
+      detalles,
+      descuentoMonto,
+      descuentoPorcentaje,
+      this.configService.get<number>('impuestos.iva', 22),
+    );
   }
 
   private async generateNumero(): Promise<string> {

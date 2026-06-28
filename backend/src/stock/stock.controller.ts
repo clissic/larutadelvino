@@ -1,6 +1,6 @@
 import { Body, Controller, Get, Post, Query } from '@nestjs/common';
-import { RolUsuario } from '../generated/prisma/client';
 import { Roles } from '../auth/decorators/auth.decorators';
+import { ROLES_WRITE_CATALOGO } from '../auth/permissions';
 import {
   CreateMovimientoStockDto,
   MovimientosQueryDto,
@@ -27,7 +27,7 @@ export class StockController {
     return this.stockService.listUbicaciones();
   }
 
-  @Roles(RolUsuario.ADMIN, RolUsuario.DEPOSITO)
+  @Roles(...ROLES_WRITE_CATALOGO)
   @Post('movimientos')
   createMovimiento(@Body() dto: CreateMovimientoStockDto) {
     return this.stockService.createMovimiento(dto);

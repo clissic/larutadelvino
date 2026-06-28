@@ -1,0 +1,1 @@
+ALTER TYPE "TipoLineaDetalle" ADD VALUE 'ENVASE_COMPRADO';

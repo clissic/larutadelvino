@@ -34,13 +34,16 @@ export function CobranzaFormModal({
   onSubmit,
 }: CobranzaFormModalProps) {
   const [fecha, setFecha] = useState(todayIsoDate());
+  const [fechaCobroCheque, setFechaCobroCheque] = useState(todayIsoDate());
   const [medioPago, setMedioPago] = useState<MedioPago>('EFECTIVO');
   const [observaciones, setObservaciones] = useState('');
   const [aplicaciones, setAplicaciones] = useState<AplicacionForm[]>([]);
 
   useEffect(() => {
     if (show && deuda) {
-      setFecha(todayIsoDate());
+      const hoy = todayIsoDate();
+      setFecha(hoy);
+      setFechaCobroCheque(hoy);
       setMedioPago('EFECTIVO');
       setObservaciones('');
       setAplicaciones(
@@ -98,12 +101,17 @@ export function CobranzaFormModal({
       (item) => item.selected && Number(item.monto) > 0,
     );
 
+    if (medioPago === 'CHEQUE' && !fechaCobroCheque) {
+      return;
+    }
+
     try {
       await onSubmit({
         clienteId,
         fecha,
         montoTotal,
         medioPago,
+        fechaCobroCheque: medioPago === 'CHEQUE' ? fechaCobroCheque : undefined,
         observaciones: observaciones.trim() || undefined,
         aplicaciones: seleccionadas.map((item) => ({
           ventaId: item.ventaId,
@@ -188,6 +196,27 @@ export function CobranzaFormModal({
                     {formatMoneda(montoTotal)}
                   </div>
                 </div>
+
+                {medioPago === 'CHEQUE' ? (
+                  <div className="col-md-4">
+                    <label htmlFor="cobranza-fecha-cobro-cheque" className="form-label">
+                      Fecha de cobro del cheque
+                    </label>
+                    <input
+                      id="cobranza-fecha-cobro-cheque"
+                      type="date"
+                      className="form-control"
+                      value={fechaCobroCheque}
+                      onChange={(e) => setFechaCobroCheque(e.target.value)}
+                      required
+                      disabled={saving}
+                    />
+                    <div className="form-text">
+                      Fecha en la que se acreditará el cheque para los indicadores de
+                      caja.
+                    </div>
+                  </div>
+                ) : null}
 
                 <div className="col-12">
                   <label htmlFor="cobranza-obs" className="form-label">

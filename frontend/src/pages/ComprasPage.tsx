@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { ComprasTable } from '../components/compras/ComprasTable';
 import { PageHeader } from '../components/ui/PagePlaceholder';
 import { useAuth } from '../context/AuthContext';
+import { canWriteCatalogo } from '../lib/permissions';
 import { ApiError } from '../services/api';
 import { comprasService } from '../services/compras.service';
 import type { Compra } from '../types/compra';
@@ -10,7 +11,7 @@ import { formatMoneda } from '../types/compra';
 
 export function ComprasPage() {
   const { user } = useAuth();
-  const canEdit = user?.rol === 'ADMIN' || user?.rol === 'DEPOSITO';
+  const canEdit = canWriteCatalogo(user?.rol);
 
   const [compras, setCompras] = useState<Compra[]>([]);
   const [loading, setLoading] = useState(true);

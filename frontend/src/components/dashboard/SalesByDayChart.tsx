@@ -7,9 +7,11 @@ import {
   PointElement,
   Tooltip,
 } from 'chart.js';
+import { useMemo } from 'react';
 import { Line } from 'react-chartjs-2';
 import type { SalesByDayItem } from '../../types/dashboard';
 import { formatMoneda } from '../../types/dashboard';
+import { indicadorLabel } from '../../utils/indicador-iva';
 import { useChartTheme } from './useChartTheme';
 
 ChartJS.register(
@@ -27,25 +29,53 @@ interface SalesByDayChartProps {
 
 export function SalesByDayChart({ data }: SalesByDayChartProps) {
   const theme = useChartTheme();
-  const lineColor = theme.palette[0];
+  const salesColor = theme.palette[0];
+  const ordersColor = theme.palette[2];
+  const cumulativeColor = theme.palette[4];
+
+  const cumulative = useMemo(() => {
+    let running = 0;
+    return data.map((item) => {
+      running += item.total;
+      return running;
+    });
+  }, [data]);
 
   const chartData = {
     labels: data.map((item) => String(item.day)),
     datasets: [
       {
-        label: 'Monto vendido',
+        label: indicadorLabel('Monto vendido', 'con'),
         data: data.map((item) => item.total),
-        borderColor: lineColor,
-        backgroundColor: lineColor + '33',
-        pointBackgroundColor: lineColor,
-        pointBorderColor: lineColor,
-        pointHoverBackgroundColor: lineColor,
-        pointHoverBorderColor: '#fff',
-        pointRadius: 3,
-        pointHoverRadius: 5,
+        borderColor: salesColor,
+        backgroundColor: salesColor + '33',
+        pointBackgroundColor: salesColor,
+        pointBorderColor: salesColor,
         borderWidth: 2,
         tension: 0.25,
         fill: true,
+        yAxisID: 'y',
+      },
+      {
+        label: indicadorLabel('Acumulado del mes', 'con'),
+        data: cumulative,
+        borderColor: cumulativeColor,
+        backgroundColor: 'transparent',
+        pointRadius: 0,
+        borderWidth: 2,
+        borderDash: [6, 4],
+        tension: 0.25,
+        yAxisID: 'y',
+      },
+      {
+        label: 'Pedidos',
+        data: data.map((item) => item.orders),
+        borderColor: ordersColor,
+        backgroundColor: ordersColor,
+        pointRadius: 2,
+        borderWidth: 2,
+        tension: 0.25,
+        yAxisID: 'y1',
       },
     ],
   };
@@ -68,7 +98,7 @@ export function SalesByDayChart({ data }: SalesByDayChartProps) {
             labels: {
               color: theme.text,
               boxWidth: 12,
-              padding: 16,
+              padding: 12,
               usePointStyle: true,
             },
           },
@@ -82,14 +112,12 @@ export function SalesByDayChart({ data }: SalesByDayChartProps) {
                 }
                 return `Día ${item.day} — ${item.date}`;
               },
-              label: (context) =>
-                `Monto vendido: ${formatMoneda(context.parsed.y ?? 0)}`,
-              afterLabel: (context) => {
-                const item = data[context.dataIndex];
-                if (!item || item.orders === 0) {
-                  return '';
+              label: (context) => {
+                const value = context.parsed.y ?? 0;
+                if (context.dataset.label === 'Pedidos') {
+                  return `Pedidos: ${value}`;
                 }
-                return `Pedidos: ${item.orders}`;
+                return `${context.dataset.label}: ${formatMoneda(value)}`;
               },
             },
           },
@@ -111,6 +139,8 @@ export function SalesByDayChart({ data }: SalesByDayChartProps) {
             },
           },
           y: {
+            type: 'linear',
+            position: 'left',
             beginAtZero: true,
             ticks: {
               color: theme.text,
@@ -123,7 +153,23 @@ export function SalesByDayChart({ data }: SalesByDayChartProps) {
             grid: { color: theme.grid },
             title: {
               display: true,
-              text: 'Monto vendido',
+              text: 'Monto ($)',
+              color: theme.text,
+              font: { weight: 'bold' },
+            },
+          },
+          y1: {
+            type: 'linear',
+            position: 'right',
+            beginAtZero: true,
+            ticks: {
+              color: theme.text,
+              precision: 0,
+            },
+            grid: { display: false },
+            title: {
+              display: true,
+              text: 'Pedidos',
               color: theme.text,
               font: { weight: 'bold' },
             },

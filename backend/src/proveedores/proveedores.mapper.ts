@@ -9,6 +9,8 @@ export const proveedorSelect = {
   direccion: true,
   telefono: true,
   email: true,
+  credito: true,
+  saldoCuentaCorriente: true,
   activo: true,
   createdAt: true,
   updatedAt: true,
@@ -18,7 +20,10 @@ export type ProveedorResponse = Prisma.ProveedorGetPayload<{
   select: typeof proveedorSelect;
 }>;
 
-export function mapProveedor(proveedor: ProveedorResponse) {
+export function mapProveedor(
+  proveedor: ProveedorResponse,
+  montoAdeudado = 0,
+) {
   return {
     id: proveedor.id,
     codigo: proveedor.codigo,
@@ -28,6 +33,8 @@ export function mapProveedor(proveedor: ProveedorResponse) {
     direccion: proveedor.direccion,
     telefono: proveedor.telefono,
     email: proveedor.email,
+    credito: Number(proveedor.credito),
+    montoAdeudado,
     activo: proveedor.activo,
     createdAt: proveedor.createdAt,
     updatedAt: proveedor.updatedAt,

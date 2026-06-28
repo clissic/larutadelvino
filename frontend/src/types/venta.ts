@@ -43,6 +43,8 @@ export const MEDIO_PAGO_OPTIONS = [
 
 export type TipoLineaDetalle =
   | 'MERCADERIA'
+  | 'ENVASE_COMPRADO'
+  | 'ENVASE_VENDIDO'
   | 'ENVASE_ENTREGADO'
   | 'ENVASE_RECIBIDO';
 

@@ -47,12 +47,14 @@ export function TopNavbar() {
             aria-label="Menú de usuario"
           >
             <i className="bi bi-person-circle fs-5" />
-            <span className="d-none d-md-inline">{user?.nombre ?? 'Usuario'}</span>
+            <span className="d-none d-md-inline">
+              {user?.nombreCompleto ?? user?.nombre ?? 'Usuario'}
+            </span>
           </button>
           <ul className="dropdown-menu dropdown-menu-end">
             <li>
               <span className="dropdown-item-text">
-                <strong>{user?.nombre}</strong>
+                <strong>{user?.nombreCompleto ?? user?.nombre}</strong>
                 <br />
                 <small className="text-muted">{user?.email}</small>
               </span>

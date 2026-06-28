@@ -1,5 +1,6 @@
 import { Prisma, TipoLineaDetalle } from '../generated/prisma/client';
 import { buildNombreProducto } from '../productos/producto.constants';
+import { redondearMoneda } from '../common/moneda.utils';
 
 function calcularDesgloseEnvases(
   detalles: Array<{ tipoLinea: TipoLineaDetalle; subtotal: Prisma.Decimal }>,
@@ -9,7 +10,10 @@ function calcularDesgloseEnvases(
 
   for (const detalle of detalles) {
     const subtotal = Number(detalle.subtotal);
-    if (detalle.tipoLinea === TipoLineaDetalle.MERCADERIA) {
+    if (
+      detalle.tipoLinea === TipoLineaDetalle.MERCADERIA ||
+      detalle.tipoLinea === TipoLineaDetalle.ENVASE_COMPRADO
+    ) {
       subtotalMercaderia += subtotal;
     } else if (
       detalle.tipoLinea === TipoLineaDetalle.ENVASE_ENTREGADO ||
@@ -33,13 +37,14 @@ export const compraSelect = {
   subtotal: true,
   descuento: true,
   descuentoPorcentaje: true,
+  creditoAplicado: true,
   total: true,
   estadoPago: true,
   observaciones: true,
   createdAt: true,
   updatedAt: true,
   proveedor: {
-    select: { id: true, codigo: true, razonSocial: true },
+    select: { id: true, codigo: true, razonSocial: true, credito: true },
   },
   ubicacionDestino: {
     select: { id: true, nombre: true },
@@ -64,6 +69,41 @@ export const compraSelect = {
     },
     orderBy: { createdAt: 'asc' as const },
   },
+  diferencias: {
+    select: {
+      id: true,
+      productoId: true,
+      cantidad: true,
+      motivo: true,
+      observaciones: true,
+      createdAt: true,
+      producto: {
+        select: {
+          codigo: true,
+          linea: true,
+          descripcion: true,
+          presentacion: true,
+        },
+      },
+    },
+    orderBy: { createdAt: 'asc' as const },
+  },
+  pagosAplicados: {
+    select: {
+      montoAplicado: true,
+      pagoProveedor: {
+        select: {
+          id: true,
+          numeroRecibo: true,
+          fecha: true,
+          monto: true,
+          medioPago: true,
+          observaciones: true,
+        },
+      },
+    },
+    orderBy: { createdAt: 'asc' as const },
+  },
 } satisfies Prisma.CompraSelect;
 
 export type CompraRaw = Prisma.CompraGetPayload<{ select: typeof compraSelect }>;
@@ -72,6 +112,7 @@ export function mapCompra(compra: CompraRaw) {
   const { subtotalMercaderia, creditoEnvases } = calcularDesgloseEnvases(
     compra.detalles,
   );
+  const creditoNotas = redondearMoneda(Number(compra.creditoAplicado));
 
   return {
     id: compra.id,
@@ -79,6 +120,7 @@ export function mapCompra(compra: CompraRaw) {
     proveedorId: compra.proveedorId,
     proveedorCodigo: compra.proveedor.codigo,
     proveedorNombre: compra.proveedor.razonSocial,
+    proveedorCredito: Number(compra.proveedor.credito),
     fecha: compra.fecha,
     fechaRecepcion: compra.fechaRecepcion,
     ubicacionDestinoId: compra.ubicacionDestinoId,
@@ -86,6 +128,7 @@ export function mapCompra(compra: CompraRaw) {
     estado: compra.estado,
     subtotalMercaderia,
     creditoEnvases,
+    creditoNotas,
     subtotal: Number(compra.subtotal),
     descuento: Number(compra.descuento),
     descuentoPorcentaje: Number(compra.descuentoPorcentaje),
@@ -108,6 +151,29 @@ export function mapCompra(compra: CompraRaw) {
       cantidad: Number(detalle.cantidad),
       precioUnitario: Number(detalle.precioUnitario),
       subtotal: Number(detalle.subtotal),
+    })),
+    diferencias: compra.diferencias.map((diferencia) => ({
+      id: diferencia.id,
+      productoId: diferencia.productoId,
+      productoCodigo: diferencia.producto.codigo,
+      productoNombre: buildNombreProducto(
+        diferencia.producto.linea,
+        diferencia.producto.descripcion,
+        diferencia.producto.presentacion,
+      ),
+      cantidad: Number(diferencia.cantidad),
+      motivo: diferencia.motivo,
+      observaciones: diferencia.observaciones,
+      createdAt: diferencia.createdAt,
+    })),
+    pagos: compra.pagosAplicados.map((aplicacion) => ({
+      id: aplicacion.pagoProveedor.id,
+      numeroRecibo: aplicacion.pagoProveedor.numeroRecibo,
+      fecha: aplicacion.pagoProveedor.fecha,
+      monto: Number(aplicacion.pagoProveedor.monto),
+      montoAplicado: Number(aplicacion.montoAplicado),
+      medioPago: aplicacion.pagoProveedor.medioPago,
+      observaciones: aplicacion.pagoProveedor.observaciones,
     })),
   };
 }

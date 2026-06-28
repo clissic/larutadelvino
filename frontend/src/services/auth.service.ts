@@ -1,10 +1,14 @@
 import { api } from './api';
+import type { RolUsuario } from '../lib/permissions';
 
 export interface AuthUser {
   id: string;
   email: string;
   nombre: string;
-  rol: string;
+  apellido: string;
+  telefono: string | null;
+  nombreCompleto: string;
+  rol: RolUsuario;
 }
 
 export interface LoginResponse {

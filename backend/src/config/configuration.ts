@@ -23,4 +23,7 @@ export default () => ({
       process.env.DASHBOARD_STOCK_ROTATION_LOW ?? '0.25',
     ),
   },
+  impuestos: {
+    iva: parseFloat(process.env.IMPUESTOS_IVA ?? '22'),
+  },
 });

@@ -1,5 +1,7 @@
 import type { OverdueCustomersKpi } from '../../types/dashboard';
 import { formatCantidad, formatMoneda } from '../../types/dashboard';
+import { indicadorLabel } from '../../utils/indicador-iva';
+
 
 interface OverdueCustomersModalProps {
   show: boolean;
@@ -48,7 +50,10 @@ export function OverdueCustomersModal({
                           <tr>
                             <th>Cliente</th>
                             <th>Código</th>
-                            <th className="text-end">Saldo vencido</th>
+                            <th className="text-end">
+                              {indicadorLabel('Saldo vencido', 'con')}
+                            </th>
+
                           </tr>
                         </thead>
                         <tbody>

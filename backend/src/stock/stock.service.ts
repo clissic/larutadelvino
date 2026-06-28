@@ -18,7 +18,7 @@ export class StockService {
   constructor(private readonly prisma: PrismaService) {}
 
   async getStockActual(query: StockQueryDto) {
-    const where = this.buildWhere(query);
+    const where = this.buildStockWhere(query);
 
     const grouped = await this.prisma.movimientoStock.groupBy({
       by: ['productoId', 'ubicacionId'],
@@ -93,7 +93,7 @@ export class StockService {
   }
 
   async listMovimientos(query: MovimientosQueryDto) {
-    const where = this.buildWhere(query);
+    const where = this.buildMovimientosWhere(query);
 
     const movimientos = await this.prisma.movimientoStock.findMany({
       where,
@@ -355,20 +355,34 @@ export class StockService {
     ubicacionId: string,
   ): Promise<number> {
     const result = await this.prisma.movimientoStock.aggregate({
-      where: { productoId, ubicacionId },
+      where: {
+        productoId,
+        ubicacionId,
+        tipo: { not: TipoMovimientoStock.NOTA_CREDITO_PROVEEDOR },
+      },
       _sum: { cantidad: true },
     });
 
     return Number(result._sum.cantidad ?? 0);
   }
 
-  private buildWhere(
-    query: StockQueryDto & { tipo?: TipoMovimientoStock },
-  ): Prisma.MovimientoStockWhereInput {
+  private buildStockWhere(query: StockQueryDto): Prisma.MovimientoStockWhereInput {
     return {
+      tipo: { not: TipoMovimientoStock.NOTA_CREDITO_PROVEEDOR },
       ...(query.productoId ? { productoId: query.productoId } : {}),
       ...(query.ubicacionId ? { ubicacionId: query.ubicacionId } : {}),
-      ...(query.tipo ? { tipo: query.tipo } : {}),
+    };
+  }
+
+  private buildMovimientosWhere(
+    query: MovimientosQueryDto,
+  ): Prisma.MovimientoStockWhereInput {
+    return {
+      tipo: query.tipo
+        ? query.tipo
+        : { not: TipoMovimientoStock.NOTA_CREDITO_PROVEEDOR },
+      ...(query.productoId ? { productoId: query.productoId } : {}),
+      ...(query.ubicacionId ? { ubicacionId: query.ubicacionId } : {}),
     };
   }
 

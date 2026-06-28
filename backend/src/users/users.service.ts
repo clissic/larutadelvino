@@ -11,7 +11,7 @@ export class UsersService {
   async findByEmail(email: string): Promise<Usuario | null> {
     return this.prisma.usuario.findFirst({
       where: {
-        email,
+        email: email.trim().toLowerCase(),
         deletedAt: null,
       },
     });
@@ -27,23 +27,13 @@ export class UsersService {
     });
   }
 
-  async create(data: {
-    email: string;
-    password: string;
-    nombre: string;
-    rol: RolUsuario;
-  }): Promise<SafeUsuario> {
-    return this.prisma.usuario.create({
-      data,
-      select: this.safeSelect(),
-    });
-  }
-
   private safeSelect(): Prisma.UsuarioSelect {
     return {
       id: true,
       email: true,
       nombre: true,
+      apellido: true,
+      telefono: true,
       rol: true,
       activo: true,
       createdAt: true,

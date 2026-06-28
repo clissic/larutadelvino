@@ -3,6 +3,7 @@ import type {
   Compra,
   CompraPayload,
   ProveedorOption,
+  RecibirCompraPayload,
   UbicacionOption,
 } from '../types/compra';
 
@@ -25,6 +26,14 @@ export const comprasService = {
 
   confirmar(id: string): Promise<Compra> {
     return api.post<Compra>(`/compras/${id}/confirmar`, {});
+  },
+
+  solicitar(id: string): Promise<Compra> {
+    return api.post<Compra>(`/compras/${id}/solicitar`, {});
+  },
+
+  recibir(id: string, payload: RecibirCompraPayload): Promise<Compra> {
+    return api.post<Compra>(`/compras/${id}/recibir`, payload);
   },
 
   cancelar(id: string): Promise<Compra> {

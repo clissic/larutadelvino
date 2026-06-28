@@ -8,6 +8,7 @@ import {
   EstadoPago,
   EstadoVenta,
   FormaPagoVenta,
+  MedioPago,
   Prisma,
   ReferenciaCuentaCorriente,
   TerceroTipo,
@@ -142,11 +143,17 @@ export class CobranzasService {
     const cobranza = await this.prisma.$transaction(async (tx) => {
       const numeroRecibo = await this.generateNumeroRecibo(tx);
 
+      const fechaCobroCheque =
+        dto.medioPago === MedioPago.CHEQUE && dto.fechaCobroCheque
+          ? new Date(dto.fechaCobroCheque)
+          : null;
+
       const created = await tx.cobranza.create({
         data: {
           numeroRecibo,
           clienteId: dto.clienteId,
           fecha: new Date(dto.fecha),
+          fechaCobroCheque,
           montoTotal: dto.montoTotal,
           medioPago: dto.medioPago,
           observaciones: dto.observaciones?.trim() || null,

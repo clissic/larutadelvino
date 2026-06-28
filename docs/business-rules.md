@@ -1,10 +1,10 @@
-# Especificación funcional — La Ruta del Vino
+# Especificación funcional — Gestión comercial
 
-Documento de reglas de negocio para desarrolladores. Describe el comportamiento **implementado** en el sistema a la fecha, más entidades previstas en el modelo de datos que aún no tienen flujo operativo.
+Documento de reglas de negocio para desarrolladores. Describe el comportamiento **implementado** en el sistema, más entidades previstas en el modelo que aún no tienen flujo operativo completo.
 
-**Dominio:** distribuidora de vinos que compra a proveedores, almacena en ubicaciones (bodegas/depósitos), vende a clientes y gestiona cobranzas y cuenta corriente.
+**Dominio:** distribuidora de vinos que compra a proveedores/bodegas, almacena en ubicaciones, vende a clientes, gestiona cobranzas, crédito de notas de crédito de proveedor y consulta indicadores en un dashboard.
 
-**Stack de referencia:** NestJS + Prisma + PostgreSQL (backend), React + Vite (frontend).
+**Stack:** NestJS + Prisma + PostgreSQL (backend), React + Vite + Bootstrap (frontend).
 
 ---
 
@@ -14,86 +14,104 @@ Documento de reglas de negocio para desarrolladores. Describe el comportamiento 
 
 | Regla | Descripción |
 |-------|-------------|
-| AUTH-01 | Todas las rutas de API requieren JWT, salvo `POST /api/auth/login` y endpoints marcados `@Public()`. |
-| AUTH-02 | El login valida email + contraseña. Si el usuario no existe, está inactivo o la contraseña es incorrecta, se responde con error genérico *"Credenciales inválidas"* (no se revela cuál falló). |
-| AUTH-03 | Las contraseñas se almacenan hasheadas con bcrypt (10 rondas). |
-| AUTH-04 | Solo el rol `ADMIN` puede registrar nuevos usuarios vía `POST /api/auth/register`. |
-| AUTH-05 | Los endpoints de escritura están protegidos por rol mediante `@Roles()`. La lectura (listados y detalle) está disponible para cualquier usuario autenticado, salvo restricciones futuras. |
-| AUTH-06 | El frontend replica los permisos de escritura deshabilitando botones y formularios según el rol del usuario logueado. La autorización **definitiva** está en el backend. |
+| AUTH-01 | Todas las rutas de API requieren JWT, salvo `POST /api/auth/login` y endpoints `@Public()`. |
+| AUTH-02 | Login con email + contraseña. Error genérico *"Credenciales inválidas"* si usuario inexistente, inactivo o contraseña incorrecta. |
+| AUTH-03 | Contraseñas hasheadas con bcrypt (10 rondas). |
+| AUTH-04 | Solo `ADMIN` gestiona usuarios (`/api/usuarios`). |
+| AUTH-05 | Escritura protegida con `@Roles()`. Lectura disponible para `ADMIN`, `USER` y `GUEST` autenticados. |
+| AUTH-06 | El frontend deshabilita acciones según rol; la autorización definitiva está en el backend. |
 
 ### 1.2 Roles y permisos de escritura
 
 | Módulo | Roles con escritura |
 |--------|---------------------|
-| Productos | `ADMIN`, `DEPOSITO` |
-| Compras | `ADMIN`, `DEPOSITO` |
-| Stock (movimientos manuales) | `ADMIN`, `DEPOSITO` |
-| Clientes | `ADMIN`, `VENDEDOR` |
-| Ventas | `ADMIN`, `VENDEDOR` |
-| Cobranzas | `ADMIN`, `VENDEDOR` |
-| Usuarios (registro) | `ADMIN` |
+| Productos | `ADMIN` |
+| Proveedores | `ADMIN` |
+| Compras | `ADMIN` |
+| Notas de crédito proveedor | `ADMIN` |
+| Stock (movimientos manuales) | `ADMIN` |
+| Clientes | `ADMIN` |
+| Ventas | `ADMIN`, `USER` |
+| Cobranzas | `ADMIN`, `USER` |
+| Usuarios | `ADMIN` |
+| Dashboard | Solo lectura (todos los autenticados) |
 
-**Lectura:** todos los roles autenticados (`ADMIN`, `VENDEDOR`, `DEPOSITO`) pueden consultar listados y detalles de los módulos implementados.
-
-### 1.3 Eliminación lógica (soft delete)
+### 1.3 Eliminación lógica
 
 | Regla | Descripción |
 |-------|-------------|
-| SD-01 | Productos, clientes y usuarios no se borran físicamente: se marca `deletedAt` y `activo = false`. |
-| SD-02 | Los registros con `deletedAt != null` no aparecen en listados ni pueden usarse en operaciones nuevas. |
-| SD-03 | Proveedores y ubicaciones siguen el mismo criterio de `deletedAt` + `activo` para operaciones, aunque no tienen CRUD expuesto en frontend. |
+| SD-01 | Productos, clientes, proveedores y usuarios: `deletedAt` + `activo = false`. |
+| SD-02 | No aparecen en listados ni pueden usarse en operaciones nuevas. |
 
 ### 1.4 Numeración de documentos
-
-Los números se generan secuencialmente según el conteo de registros existentes (incluye cancelados):
 
 | Entidad | Formato | Ejemplo |
 |---------|---------|---------|
 | Compra | `COM-NNNN` | `COM-0001` |
 | Venta | `VEN-NNNN` | `VEN-0001` |
 | Cliente | `CLI-NNNN` | `CLI-0001` |
-| Cobranza (recibo) | `COB-NNNN` | `COB-0001` |
+| Cobranza | `COB-NNNN` | `COB-0001` |
+| NC envases | `NCE-NNNN` | `NCE-0001` |
+| NC metas | `NCM-NNNN` | `NCM-0001` |
+| NC mailing | `NCML-NNNN` | `NCML-0001` |
 
-> **Nota para desarrolladores:** la numeración por `count()` puede generar huecos o colisiones en entornos concurrentes. Considerar secuencia dedicada o bloqueo transaccional si escala la carga.
+> La numeración usa `count()` por tipo/entidad. Puede generar huecos o colisiones bajo concurrencia alta.
 
-### 1.5 Cálculo de importes en documentos
+### 1.5 Cálculo de importes (compras y ventas)
 
-Aplica a **compras** y **ventas**:
+Los precios unitarios de línea se ingresan **con IVA incluido**. El sistema descompone neto e IVA según `IMPUESTOS_IVA` (default 22 %).
 
 ```
-subtotal_línea = cantidad × precioUnitario
-subtotal       = Σ subtotal_línea
-descuento      = min(descuento_ingresado, subtotal)
-total          = subtotal − descuento
+subtotal_línea (neto) = cantidad × precioUnitario / (1 + IVA%)
+subtotalMercaderia    = Σ líneas MERCADERIA + ENVASE_COMPRADO/ENVASE_VENDIDO
+creditoEnvases        = Σ líneas ENVASE_ENTREGADO + ENVASE_RECIBIDO (valor informativo/contable)
+subtotal neto         = subtotalMercaderia − creditoEnvases − creditoNotas
+descuento             = min(descuento_monto + descuento_%, subtotal neto)
+total                 = subtotal neto con descuento + IVA
 ```
 
 | Regla | Descripción |
 |-------|-------------|
-| CALC-01 | Cada documento debe tener al menos una línea de detalle al crearlo. |
-| CALC-02 | Cantidad mínima por línea: `0.0001` (4 decimales). |
-| CALC-03 | Precio unitario mínimo: `0` (2 decimales). |
-| CALC-04 | Descuento mínimo: `0`. No puede superar el subtotal. |
+| CALC-01 | Al menos una línea al crear el documento. |
+| CALC-02 | Cantidad mínima por línea: `0.0001`. |
+| CALC-03 | Descuento no puede superar el subtotal neto aplicable. |
 
-### 1.6 Cuenta corriente de clientes
+### 1.6 Tipos de línea de detalle
+
+| Tipo | Uso típico | Impacto stock |
+|------|------------|---------------|
+| `MERCADERIA` | Vino / producto principal | Sí (compra +, venta −) |
+| `ENVASE_COMPRADO` | Envase comprado con mercadería | No |
+| `ENVASE_VENDIDO` | Envase vendido con mercadería | No |
+| `ENVASE_ENTREGADO` | Envase entregado al proveedor (crédito envase) | No |
+| `ENVASE_RECIBIDO` | Envase recibido del cliente | Sí en venta (+) |
+
+**Envases (categoría Botellas):** no se controla stock de envases en notas de crédito ni en la vista de stock actual (se excluyen productos de esa categoría).
+
+### 1.7 Cuenta corriente de clientes
 
 | Regla | Descripción |
 |-------|-------------|
-| CC-01 | `Cliente.saldoCuentaCorriente` representa la deuda del cliente. Valor positivo = el cliente debe dinero. |
-| CC-02 | Cada movimiento queda auditado en `MovimientoCuentaCorriente` con tipo `DEBE` (aumenta deuda) o `HABER` (reduce deuda). |
-| CC-03 | Venta a cuenta corriente confirmada → movimiento `DEBE` por el total de la venta. |
-| CC-04 | Cobranza registrada → movimiento `HABER` por el monto cobrado. |
-| CC-05 | Venta al contado **no** genera movimiento de cuenta corriente; se registra cobranza automática. |
-| CC-06 | `limiteCredito` es informativo en pantalla. **No se valida** al confirmar ventas (regla pendiente de implementar). |
+| CC-01 | `Cliente.saldoCuentaCorriente` > 0 = el cliente debe dinero. |
+| CC-02 | Movimientos auditados en `MovimientoCuentaCorriente` (`DEBE` / `HABER`). |
+| CC-03 | Venta a cuenta corriente confirmada → `DEBE` por el total. |
+| CC-04 | Cobranza → `HABER` por el monto cobrado. |
+| CC-05 | Venta al contado → cobranza automática; sin movimiento de CC. |
+| CC-06 | `limiteCredito` es informativo; **no se valida** al confirmar ventas. |
 
-### 1.7 Medios de pago
+### 1.8 Crédito de proveedor (notas de crédito)
 
-Valores permitidos (`MedioPago`):
+| Regla | Descripción |
+|-------|-------------|
+| CR-01 | `Proveedor.credito` = saldo acumulado **s/IVA** por NC confirmadas, disponible para compras. |
+| CR-02 | Al confirmar NC de envases → `credito += subtotal` (s/IVA). |
+| CR-03 | Al confirmar compra con `usarCredito = true` → se aplica `min(credito, subtotalMercaderia − creditoEnvases)` y se descuenta del saldo del proveedor. |
+| CR-04 | `Compra.creditoAplicado` persiste el monto realmente descontado. |
+| CR-05 | No hay vinculación directa NC ↔ compra; el crédito es un saldo global del proveedor. |
 
-- `EFECTIVO`
-- `TRANSFERENCIA`
-- `CHEQUE`
+### 1.9 Medios de pago
 
-Se usan en ventas al contado y en cobranzas.
+`EFECTIVO`, `TRANSFERENCIA`, `CHEQUE` — en ventas al contado y cobranzas.
 
 ---
 
@@ -101,100 +119,140 @@ Se usan en ventas al contado y en cobranzas.
 
 ### 2.1 Propósito
 
-Catálogo de vinos y bebidas que la distribuidora compra, almacena y vende.
+Catálogo de vinos y envases asociados a una bodega/proveedor.
 
-### 2.2 Atributos principales
-
-| Campo | Obligatorio | Descripción |
-|-------|-------------|-------------|
-| `codigo` | Sí | Identificador único de negocio. |
-| `nombre` | Sí | Denominación del producto. |
-| `marca` | No | Marca o bodega. |
-| `tipoEnvase` | Sí | `BOTELLA`, `TETRA`, `FUNDA`, `CAJA`. |
-| `unidadVenta` | Sí | Unidad en la que se comercializa: `BOTELLA`, `CAJA`, `FUNDA`, `TETRA`. |
-| `precioCompra` | Sí | Precio de referencia de compra (≥ 0). |
-| `precioVenta` | Sí | Precio de referencia de venta (≥ 0). |
-| `activo` | No (default `true`) | Productos inactivos no pueden usarse en compras/ventas nuevas. |
-
-Campos en schema no expuestos en el CRUD actual: `categoriaId`, `unidadBase`, `volumenUnidadBase`, `descripcion`, `presentaciones`.
-
-### 2.3 Reglas de negocio
-
-| ID | Regla |
-|----|-------|
-| PROD-01 | El `codigo` debe ser único entre productos no eliminados. |
-| PROD-02 | Al crear o editar, los textos (`codigo`, `nombre`, `marca`) se recortan (trim). |
-| PROD-03 | La eliminación es lógica: `deletedAt` + `activo = false`. |
-| PROD-04 | Solo productos `activo = true` y sin `deletedAt` pueden incluirse en líneas de compra o venta. |
-| PROD-05 | Al **confirmar una compra**, el `precioCompra` del producto se actualiza con el `precioUnitario` de cada línea. |
-| PROD-06 | Al **confirmar una venta**, el `precioVenta` del producto se actualiza con el `precioUnitario` de cada línea. |
-| PROD-07 | El precio en el documento (compra/venta) puede diferir del precio de referencia del maestro; el maestro se sincroniza al confirmar. |
-
-### 2.4 Presentaciones (modelo de datos, sin UI)
-
-Existe la entidad `Presentacion` (formatos comprables/vendibles con conversión a unidad base). **Compras y ventas operan directamente sobre `Producto`**, sin selección de presentación. Las transferencias de stock (no implementadas) sí referencian presentación.
-
----
-
-## 3. Compras
-
-### 3.1 Propósito
-
-Registrar ingresos de mercadería desde proveedores hacia una ubicación de destino.
-
-### 3.2 Flujo de estados
-
-```
-BORRADOR ──confirmar──► RECIBIDA
-    │
-    └──cancelar──► CANCELADA
-```
-
-| Estado | Significado |
-|--------|-------------|
-| `BORRADOR` | Documento editable. Sin impacto en stock. |
-| `RECIBIDA` | Mercadería ingresada. Genera movimientos de stock. Estado final operativo. |
-| `CANCELADA` | Anulada en borrador. Sin impacto en stock. |
-| `CONFIRMADA` | Existe en el enum del schema pero **no se usa** en el flujo actual (se salta directo a `RECIBIDA`). |
-
-### 3.3 Datos del documento
+### 2.2 Atributos principales (CRUD expuesto)
 
 | Campo | Descripción |
 |-------|-------------|
-| `proveedorId` | Proveedor activo y no eliminado. |
-| `ubicacionDestinoId` | Ubicación activa donde ingresa el stock. |
-| `fecha` | Fecha del documento. |
-| `fechaRecepcion` | Se asigna automáticamente al confirmar. |
-| `detalles[]` | Líneas: `productoId`, `cantidad`, `precioUnitario`, `subtotal`. |
-| `descuento`, `observaciones` | Opcionales. |
+| `codigo` | Único. Identificador de negocio. |
+| `linea` | Línea o marca principal. |
+| `sigla` | Abreviatura. |
+| `descripcion` | Variedad, añada, etc. |
+| `presentacion` | Ej. `BOT_750ML`, `BOT_2L`, `TETRA_1L`, … |
+| `embalaje` | Tipo de embalaje comercial. |
+| `proveedorId` | Bodega/proveedor asociado (tipo `BODEGA` en seed). |
+| `categoriaId` | Categoría (ej. tintos, botellas). |
+| `precioCompra` / `precioVenta` | Precios de referencia (c/IVA). |
+| `precioDeposito` | Precio depósito del envase; se actualiza al confirmar NC de envases. |
+| `activo` | Solo activos en documentos nuevos. |
 
-### 3.4 Reglas de negocio
+### 2.3 Reglas
 
 | ID | Regla |
 |----|-------|
-| COMP-01 | Solo compras en `BORRADOR` pueden editarse o cancelarse. |
-| COMP-02 | Para confirmar, debe haber al menos un producto en el detalle. |
-| COMP-03 | Todos los productos del detalle deben existir, estar activos y no eliminados. |
-| COMP-04 | El proveedor y la ubicación destino deben existir, estar activos y no eliminados. |
-| COMP-05 | Al confirmar, por cada línea se crea un `MovimientoStock` tipo `COMPRA` con cantidad **positiva** en la ubicación destino. |
-| COMP-06 | El movimiento referencia la compra (`referenciaId`) y lleva motivo `Compra {numero}`. |
-| COMP-07 | Al confirmar, se actualiza `precioCompra` de cada producto (ver PROD-05). |
-| COMP-08 | Una compra confirmada **no puede revertirse** ni editarse con la lógica actual. |
-| COMP-09 | `estadoPago` existe en el modelo (`PENDIENTE` por defecto) pero **no hay flujo de pagos a proveedor** implementado. |
-
-### 3.5 Permisos
-
-Escritura: `ADMIN`, `DEPOSITO`.
+| PROD-01 | `codigo` único entre no eliminados. |
+| PROD-02 | Eliminación lógica. |
+| PROD-03 | Al confirmar compra (línea `MERCADERIA`): actualiza `precioCompra` si el precio de línea es menor o igual al actual. |
+| PROD-04 | Al confirmar venta (`MERCADERIA` o `ENVASE_VENDIDO`): actualiza `precioVenta` bajo la misma condición. |
+| PROD-05 | Listado con filtros por categoría, bodega, texto, etc. |
 
 ---
 
-## 4. Ventas
+## 3. Proveedores
 
-### 4.1 Propósito
+### 3.1 Propósito
 
-Registrar salida de mercadería hacia clientes, con forma de pago y consecuencias en stock y cuenta corriente.
+Maestro de proveedores y bodegas. Fuente de productos y destino de compras/NC.
 
-### 4.2 Flujo de estados
+### 3.2 Atributos
+
+| Campo | Descripción |
+|-------|-------------|
+| `codigo`, `razonSocial` | Identificación. |
+| `tipo` | `BODEGA` u otros (`TipoProveedor`). |
+| `credito` | Saldo NC s/IVA disponible para compras. |
+| `saldoCuentaCorriente` | Deuda neta con el proveedor (positivo = adeudamos; negativo = saldo a favor). |
+| Contacto, documento, dirección | Opcionales. |
+
+### 3.3 Reglas
+
+| ID | Regla |
+|----|-------|
+| PROV-01 | CRUD en frontend (`/proveedores`), escritura `ADMIN`. |
+| PROV-02 | Columna **Adeudado** = `max(0, saldoCuentaCorriente)`. |
+| PROV-03 | Modal de cuenta corriente: movimientos mensuales (deuda arrastrada, compras recibidas, pagos). |
+| PROV-04 | Pagos al proveedor son montos libres (no atados a un pedido); medios: efectivo, transferencia, cheque. |
+| PROV-05 | El saldo puede quedar negativo (saldo a favor) si se paga más de lo adeudado. |
+| PROV-06 | Listado muestra columna **Crédito (s/IVA)**. |
+| PROV-07 | Detalle en modal al hacer clic en la fila. |
+| PROV-08 | Eliminación lógica. |
+
+---
+
+## 4. Compras
+
+### 4.1 Flujo de estados
+
+```
+BORRADOR ──solicitar──► SOLICITADA ──recibir──► RECIBIDA
+    │                        │
+    └──cancelar──► CANCELADA └──cancelar──► CANCELADA (revierte crédito)
+```
+
+Los pagos al proveedor se gestionan desde la **cuenta corriente** del proveedor (montos libres, no por pedido).
+
+### 4.2 Datos y líneas
+
+- Proveedor, ubicación destino, fecha, descuentos, observaciones.
+- Líneas con `tipoLinea`: mercadería y envases (comprado, entregado, recibido según corresponda).
+- `usarCredito` (default `true`): aplica crédito del proveedor al **solicitar** si hay saldo.
+- **Diferencias** (`CompraDiferencia`): al recibir, opcionalmente registrar producto, cantidad y motivo (faltante, rotura, sobrante, otro) para seguimiento futuro.
+
+### 4.3 Reglas
+
+| ID | Regla |
+|----|-------|
+| COMP-01 | Solo `BORRADOR` editable o eliminable. |
+| COMP-02 | `BORRADOR` y `SOLICITADA` cancelables; al cancelar solicitada se revierte el crédito aplicado. |
+| COMP-03 | Solicitar exige al menos una línea y proveedor/ubicación válidos. |
+| COMP-04 | Al solicitar: descuenta crédito del proveedor si corresponde; **no** impacta stock. |
+| COMP-05 | Al recibir: `MovimientoStock` tipo `COMPRA` **solo para `MERCADERIA`**; actualiza `precioCompra`; asigna `fechaRecepcion`. |
+| COMP-06 | Las diferencias registradas en recepción no alteran stock por ahora (solo auditoría). |
+| COMP-07 | Al recibir: incrementa `Proveedor.saldoCuentaCorriente` y crea movimiento `DEBE` en cuenta corriente. |
+| COMP-08 | Los pagos al proveedor se registran desde la cuenta corriente del proveedor, no desde el pedido. |
+
+---
+
+## 5. Notas de crédito de proveedor
+
+### 5.1 Propósito
+
+Registrar crédito del proveedor (principalmente por devolución de envases) y consultar movimientos de crédito.
+
+### 5.2 Tipos
+
+| Tipo | Estado en UI |
+|------|----------------|
+| `ENVASES` | Formulario y confirmación operativos |
+| `METAS` | Pestaña placeholder en alta de nota |
+| `MAILING` | Pestaña placeholder en alta de nota |
+
+### 5.3 Flujo NC envases
+
+```
+BORRADOR ──confirmar──► CONFIRMADA
+    │
+    └──eliminar──► (solo borrador)
+```
+
+### 5.4 Reglas
+
+| ID | Regla |
+|----|-------|
+| NC-01 | Listado **exige `proveedorId`**; tabs Notas / Movimientos de crédito. |
+| NC-02 | Campo opcional `numeroBodega` (nº asignado por la bodega). |
+| NC-03 | Presentaciones de envase fijas: 750 ml, 1 L, 1,5 L, 2 L. |
+| NC-04 | **Sin control de stock** al confirmar: no se crean `MovimientoStock`. |
+| NC-05 | Al confirmar: `Proveedor.credito += subtotal` (s/IVA); actualiza `precioDeposito` por línea. |
+| NC-06 | `GET .../movimientos?proveedorId=` devuelve NC confirmadas (+) y compras con crédito aplicado (−), con saldo acumulado. |
+| NC-07 | Alta unificada en `/notas-credito/nueva?proveedorId=`. |
+
+---
+
+## 6. Ventas
+
+### 6.1 Flujo de estados
 
 ```
 BORRADOR ──confirmar──► CONFIRMADA
@@ -202,365 +260,253 @@ BORRADOR ──confirmar──► CONFIRMADA
     └──cancelar──► CANCELADA
 ```
 
-Estados `DESPACHADA` y `ENTREGADA` existen en el schema pero **no tienen transiciones implementadas**.
+Estados `DESPACHADA` y `ENTREGADA` existen en el schema y se incluyen en métricas del **dashboard**, pero **no hay transiciones** implementadas desde la UI.
 
-### 4.3 Datos del documento
+### 6.2 Formas de pago
 
-| Campo | Descripción |
-|-------|-------------|
-| `clienteId` | Cliente activo y no eliminado. |
-| `ubicacionOrigenId` | Ubicación de donde sale el stock. |
-| `fecha` | Fecha de la venta. |
-| `fechaEntrega` | Opcional. |
-| `formaPago` | `CONTADO` o `CUENTA_CORRIENTE`. Obligatoria al confirmar. |
-| `medioPago` | Obligatorio si `formaPago = CONTADO`. Nulo si es cuenta corriente. |
-| `detalles[]` | Líneas: `productoId`, `cantidad`, `precioUnitario`, `subtotal`. |
-| `estadoPago` | `PENDIENTE` (default), `PARCIAL`, `PAGADO`. |
+- **Contado:** requiere `medioPago`; `estadoPago = PAGADO`; cobranza automática.
+- **Cuenta corriente:** `estadoPago = PENDIENTE`; movimiento `DEBE` en CC del cliente.
 
-### 4.4 Formas de pago
-
-#### Contado (`CONTADO`)
+### 6.3 Stock en ventas
 
 | ID | Regla |
 |----|-------|
-| VTA-C01 | Requiere `medioPago` (`EFECTIVO`, `TRANSFERENCIA` o `CHEQUE`). |
-| VTA-C02 | Al confirmar: `estadoPago = PAGADO`. |
-| VTA-C03 | Al confirmar: se crea automáticamente una `Cobranza` por el total de la venta, con aplicación total a esa venta. |
-| VTA-C04 | No se genera movimiento de cuenta corriente. |
-
-#### Cuenta corriente (`CUENTA_CORRIENTE`)
-
-| ID | Regla |
-|----|-------|
-| VTA-CC01 | `medioPago` queda en `null`. |
-| VTA-CC02 | Al confirmar: `estadoPago = PENDIENTE`. |
-| VTA-CC03 | Al confirmar: movimiento `DEBE` en cuenta corriente por el total. |
-| VTA-CC04 | Al confirmar: `saldoCuentaCorriente` del cliente aumenta en el total de la venta. |
-| VTA-CC05 | El cobro posterior se gestiona en el módulo Cobranzas. |
-
-### 4.5 Reglas de stock y validación
-
-| ID | Regla |
-|----|-------|
-| VTA-01 | Solo ventas en `BORRADOR` pueden editarse o cancelarse. |
-| VTA-02 | Para confirmar, debe haber al menos un producto y una forma de pago definida. |
-| VTA-03 | Antes de confirmar se valida stock disponible en `ubicacionOrigenId` por cada producto. |
-| VTA-04 | Stock disponible = `SUM(cantidad)` de movimientos para `(productoId, ubicacionId)`. |
-| VTA-05 | Si el stock es insuficiente, la confirmación falla con mensaje indicando producto y cantidad disponible. |
-| VTA-06 | Al confirmar, por cada línea se crea `MovimientoStock` tipo `VENTA` con cantidad **negativa**. |
-| VTA-07 | Al confirmar, se actualiza `precioVenta` del producto (ver PROD-06). |
-
-### 4.6 Permisos
-
-Escritura: `ADMIN`, `VENDEDOR`.
+| VTA-01 | Validación de stock solo para líneas `MERCADERIA`. |
+| VTA-02 | Movimiento `VENTA` (−) solo para `MERCADERIA`. |
+| VTA-03 | `ENVASE_RECIBIDO` genera movimiento positivo (entrada de envase). |
+| VTA-04 | `ENVASE_VENDIDO` y `ENVASE_ENTREGADO` no generan movimiento de stock. |
+| VTA-05 | Stock disponible = suma algebraica de movimientos por `(producto, ubicación)`, **excluyendo** movimientos históricos `NOTA_CREDITO_PROVEEDOR`. |
 
 ---
 
-## 5. Stock
+## 7. Stock
 
-### 5.1 Propósito
-
-Controlar existencias por producto y ubicación mediante un libro de movimientos (no hay tabla de stock fijo).
-
-### 5.2 Modelo de stock
+### 7.1 Modelo
 
 | Regla | Descripción |
 |-------|-------------|
-| STK-01 | **No existe tabla `Stock`.** El stock actual es la suma algebraica de `MovimientoStock.cantidad`. |
-| STK-02 | Cantidades positivas = entradas. Cantidades negativas = salidas. |
-| STK-03 | El stock se calcula por par `(productoId, ubicacionId)`. |
+| STK-01 | No hay tabla `Stock`; el saldo es `Σ MovimientoStock.cantidad`. |
+| STK-02 | Por par `(productoId, ubicacionId)`. |
+| STK-03 | Vista **Stock actual**: solo mercadería (excluye categoría Botellas). |
+| STK-04 | Columnas: Código, Producto (descripción), Línea, Presentación, Ubicación, Cantidad. |
+| STK-05 | Movimientos `NOTA_CREDITO_PROVEEDOR` **no se listan** ni entran en el saldo operativo. |
 
-### 5.3 Tipos de movimiento
+### 7.2 Tipos de movimiento (manuales y automáticos)
 
-| Tipo | Origen | Signo de cantidad | Reglas |
-|------|--------|-------------------|--------|
-| `COMPRA` | Confirmación de compra (automático) o manual | Positivo | Manual: cantidad > 0. |
-| `VENTA` | Confirmación de venta (automático) o manual | Negativo | Manual: se ingresa cantidad > 0 y se almacena como negativo. |
-| `AJUSTE` | Manual | Positivo o negativo | Cantidad ≠ 0. **Motivo obligatorio.** |
-| `INVENTARIO` | Manual (conteo físico) | Delta calculado | Se ingresa `cantidadContada`; el sistema calcula `delta = contada − stock_actual`. Si delta = 0, no se registra. |
+| Tipo | Origen | Notas |
+|------|--------|-------|
+| `COMPRA` | Compra confirmada / manual | + cantidad (mercadería) |
+| `VENTA` | Venta confirmada / manual | − cantidad (mercadería) |
+| `AJUSTE` | Manual | ± cantidad; motivo obligatorio |
+| `INVENTARIO` | Manual | Delta = contado − stock actual |
+| `NOTA_CREDITO_PROVEEDOR` | *(histórico)* | Ya no se genera al confirmar NC |
 
-### 5.4 Reglas de validación
+### 7.3 Filtros
 
-| ID | Regla |
-|----|-------|
-| STK-04 | Todo movimiento manual requiere producto y ubicación activos y no eliminados. |
-| STK-05 | Si el movimiento resultante dejaría el stock en negativo, la operación se rechaza. |
-| STK-06 | Los movimientos automáticos de venta aplican la misma validación de stock insuficiente. |
-| STK-07 | Los movimientos pueden filtrarse por `productoId`, `ubicacionId` y `tipo`. |
-| STK-08 | El listado de stock actual agrupa por producto + ubicación y muestra la suma. |
-
-### 5.5 Ubicaciones
-
-| Tipo | Uso |
-|------|-----|
-| `BODEGA` | Punto de almacenamiento comercial. |
-| `DEPOSITO` | Depósito logístico. |
-
-Las ubicaciones se crean vía seed (`Bodega Norte`, `Bodega Sur`, `Depósito Central`). No hay CRUD de ubicaciones en frontend.
-
-### 5.6 Transferencias (modelo de datos, sin flujo)
-
-Existe `Transferencia` con estados `BORRADOR`, `CONFIRMADA`, `CANCELADA` y detalle con presentaciones. **No hay módulo implementado** que genere movimientos de transferencia entre ubicaciones.
-
-### 5.7 Permisos
-
-Consulta: todos los roles autenticados.  
-Movimientos manuales: `ADMIN`, `DEPOSITO`.
+Por producto, ubicación y tipo de movimiento (tipos manuales en el desplegable del frontend).
 
 ---
 
-## 6. Clientes
+## 8. Clientes y cobranzas
 
-### 6.1 Propósito
+Sin cambios sustanciales respecto al flujo base:
 
-Maestro de clientes a quienes se vende. Soporta ventas, cobranzas y cuenta corriente.
+- Clientes: maestro, CC, código auto `CLI-NNNN`.
+- Cobranzas: manuales con aplicación a ventas pendientes; automáticas en venta al contado.
+- Validaciones de montos, pertenencia de ventas al cliente y actualización de `estadoPago`.
 
-### 6.2 Atributos principales
+Ver secciones históricas del documento para detalle de reglas `COB-01` … `COB-14` (siguen vigentes).
 
-| Campo | Obligatorio | Descripción |
-|-------|-------------|-------------|
-| `codigo` | Auto | Generado como `CLI-NNNN`. |
-| `razonSocial` | Sí | Nombre legal o principal. |
-| `nombreFantasia` | No | En API/frontend se expone como `nombreComercial`. |
-| `documento` | No | En API/frontend se expone como `rut`. |
-| `direccion`, `telefono`, `email` | No | Datos de contacto. |
-| `zona` | No | Existe en schema; no expuesto en CRUD actual. |
-| `limiteCredito` | No | Tope de crédito informativo (≥ 0). |
-| `saldoCuentaCorriente` | Auto | Deuda actual. Default `0`. No editable manualmente. |
-| `activo` | Auto | Default `true`. |
+### 8.1 Módulo Caja (`/caja`)
 
-### 6.3 Reglas de negocio
+Unifica **cobranzas** (cobros) y **pagos a proveedores** con indicadores de liquidez y reparto manual de ganancias.
+
+| Tab | Contenido |
+|-----|-----------|
+| Resumen | KPIs mensuales, movimientos del mes, reparto semanal manual |
+| Cobranzas | Misma UI que antes en `/cobranzas` (redirige a `/caja/cobranzas`) |
+| Pagos | Listado de pagos del mes + registrar pago (mismo endpoint que proveedores) |
+
+**Ganancia líquida del mes:**
+
+```
+Ganancia líquida = Σ Cobranza.montoTotal (fecha efectiva en período)
+                 − Σ PagoProveedor.monto (fecha efectiva en período)
+```
+
+**Fecha efectiva de cobro:**
+
+- Efectivo / transferencia → `Cobranza.fecha`
+- Cheque → `Cobranza.fechaCobroCheque` (si existe; si no, `fecha`)
+
+**Fecha efectiva de pago:**
+
+- Efectivo / transferencia → `PagoProveedor.fecha`
+- Cheque → `PagoProveedor.fechaCobroCheque` (si existe; si no, `fecha`)
+
+**Ganancia bruta mensual (KPI):** misma fórmula que el dashboard (ventas netas de mercadería − CPV del mes). No depende del flujo de caja.
+
+**Reparto semanal (manual):**
+
+- Período **ISO lunes–domingo**, independiente del selector mensual de liquidez.
+- Tres destinos fijos: **vendedor**, **empresa**, **mi reparto** (`RepartoDestino`).
+- Base: ganancia bruta de la semana (ventas netas − CPV de esa semana).
+- Pool: `max(0, ganancia bruta semana)`.
+- Las líneas se registran en `RepartoGananciaLinea` con modo `% ganancia bruta` o `monto fijo ($)`.
+- El monto disponible es `pool − Σ monto` de todas las líneas de la semana (cualquier destino, en cualquier orden).
+- Al crear una línea, el backend rechaza montos que superen lo disponible.
 
 | ID | Regla |
 |----|-------|
-| CLI-01 | El `codigo` se genera automáticamente al crear; no es editable. |
-| CLI-02 | Si se informa RUT/documento, debe ser único entre clientes no eliminados. |
-| CLI-03 | La eliminación es lógica (`deletedAt` + `activo = false`). |
-| CLI-04 | Solo clientes activos y no eliminados pueden usarse en ventas y cobranzas. |
-| CLI-05 | El saldo de cuenta corriente solo se modifica por ventas confirmadas a cuenta corriente y por cobranzas registradas. |
-| CLI-06 | Editar datos del cliente no afecta ventas ni cobranzas históricas. |
-
-### 6.4 Permisos
-
-Escritura: `ADMIN`, `VENDEDOR`.
+| CAJA-01 | Los cobros siguen registrándose vía `/api/cobranzas`; la pestaña Cobranzas no duplica lógica. |
+| CAJA-02 | Los pagos se crean solo con `POST /proveedores/:id/registrar-pago` (también desde Caja o cuenta corriente del proveedor). |
+| CAJA-03 | La cuenta corriente del proveedor sigue usando `fecha` del pago; Caja usa `fechaCobroCheque` para liquidez de pagos. |
+| CAJA-06 | La cuenta corriente del cliente sigue usando `fecha` de la cobranza; Caja usa `fechaCobroCheque` para liquidez de cobros con cheque. |
+| CAJA-04 | Si la ganancia bruta semanal es negativa, el pool de reparto es $0. |
+| CAJA-05 | Crear/eliminar líneas de reparto solo `ADMIN`; lectura para usuarios autenticados. |
 
 ---
 
-## 7. Cobranzas
+## 9. Dashboard
 
-### 7.1 Propósito
+### 9.1 Propósito
 
-Registrar pagos recibidos de clientes y aplicarlos a ventas adeudadas. Mantener historial y actualizar cuenta corriente.
+Panel en `/` con selector de **mes/año**, KPIs y gráficos.
 
-### 7.2 Origen de las cobranzas
+### 9.2 Indicadores principales
 
-| Origen | Cuándo | Aplicación |
-|--------|--------|------------|
-| Automática | Venta al contado confirmada | Cobranza por el total, aplicada 100 % a esa venta. |
-| Manual | Módulo Cobranzas | Usuario selecciona ventas y montos. |
+- Ventas del mes (con ticket promedio y variación vs mes anterior; modal explicativo).
+- Ganancia bruta (margen %, CPV; modal explicativo).
+- Cuentas por cobrar y cobrado del mes (agrupados en una tarjeta contenedora).
+- Compras del mes, cuentas por pagar, crédito proveedores, crédito aplicado, NC confirmadas.
 
-### 7.3 Datos del cobro
+### 9.3 Operaciones y análisis
 
-| Campo | Descripción |
-|-------|-------------|
-| `numeroRecibo` | Auto: `COB-NNNN`. |
-| `clienteId` | Cliente activo. |
-| `fecha` | Fecha del cobro. |
-| `montoTotal` | Importe total recibido (> 0). |
-| `medioPago` | `EFECTIVO`, `TRANSFERENCIA` o `CHEQUE`. |
-| `aplicaciones[]` | Par `ventaId` + `montoAplicado` (> 0). |
-| `observaciones` | Opcional. |
+- Valor y rotación de stock, stock bajo, clientes morosos, cantidad de ventas del mes.
+- Histórico 12 meses (`ResumenMensual` + mes actual en vivo).
+- Gráficos: ventas/compras por día, ventas vs compras, cobrado vs facturado, top productos, categorías, ubicación, forma de pago, proveedores, stock por ubicación.
 
-### 7.4 Consulta de deuda (`GET .../clientes/:id/deuda`)
-
-Devuelve:
-
-- Saldo de cuenta corriente y límite de crédito del cliente.
-- Ventas pendientes: confirmadas, forma de pago `CUENTA_CORRIENTE`, `estadoPago` en `PENDIENTE` o `PARCIAL`, con saldo > 0.
-
-Para cada venta pendiente:
+### 9.4 Cálculo de ganancia bruta (resumen)
 
 ```
-montoPagado    = Σ cobranzasAplicadas.montoAplicado
-saldoPendiente = venta.total − montoPagado
+Ventas netas de mercadería = Σ proporción de venta.subtotal asignada a líneas MERCADERIA
+  (sin IVA; descuentos y créditos de cabecera prorrateados; sin envases vendidos)
+
+Ganancia bruta = Ventas netas de mercadería − CPV
+Margen bruto % = (Ganancia bruta ÷ Ventas netas de mercadería) × 100
+
+CPV = Σ (cantidad vendida × costo promedio vigente a la fecha de venta)
 ```
 
-### 7.5 Reglas al registrar un cobro manual
+Costo promedio desde compras `RECIBIDA`; fallback `precioCompra` del catálogo. Solo líneas `MERCADERIA` en el CPV. El total facturado (`venta.total`, con IVA) se usa en el KPI de ventas, no en el margen. Ver comentarios en `dashboard.service.ts` para limitaciones.
 
-| ID | Regla |
-|----|-------|
-| COB-01 | Debe haber al menos una aplicación. |
-| COB-02 | La suma de `montoAplicado` debe coincidir con `montoTotal` (tolerancia ±0,01). |
-| COB-03 | No puede haber dos aplicaciones a la misma venta en un mismo cobro. |
-| COB-04 | Cada venta aplicada debe pertenecer al cliente del cobro. |
-| COB-05 | Cada venta debe estar confirmada (no `BORRADOR` ni `CANCELADA`). |
-| COB-06 | Cada venta debe ser a `CUENTA_CORRIENTE`. |
-| COB-07 | `montoAplicado` no puede superar el saldo pendiente de la venta. |
-| COB-08 | Tras registrar: se actualiza `estadoPago` de cada venta afectada. |
-| COB-09 | Tras registrar: movimiento `HABER` en cuenta corriente por `montoTotal`. |
-| COB-10 | Tras registrar: `saldoCuentaCorriente` del cliente disminuye en `montoTotal`. |
+### 9.5 Relación compra–venta (catálogo)
 
-### 7.6 Actualización de `estadoPago` de la venta
+Indicador **no mensual** basado en `precioCompra` y `precioVenta` de cada producto **activo**.
 
 ```
-montoPagado = Σ aplicaciones de cobranzas a esa venta
-
-si montoPagado >= total − 0.01  → PAGADO
-si montoPagado > 0              → PARCIAL
-si no                           → PENDIENTE
+Margen del producto = (precioVenta − precioCompra) ÷ precioCompra × 100
+Promedio del KPI = media simple de márgenes con precio de compra > 0
 ```
 
-### 7.7 Historial
+El modal permite simular descuentos % sobre compra y venta (solo visualización; no persiste). Productos con compra en cero se excluyen del promedio.
 
-| ID | Regla |
-|----|-------|
-| COB-11 | El listado de cobranzas admite filtro por `clienteId`. |
-| COB-12 | Orden: fecha descendente, luego creación descendente. |
-| COB-13 | El detalle incluye aplicaciones con número, fecha y total de cada venta. |
-| COB-14 | Las cobranzas **no se pueden anular ni editar** con la lógica actual. |
+### 9.6 Snapshot mensual
 
-### 7.8 Permisos
+Al iniciar el backend, si falta el cierre del mes anterior, se persiste en `ResumenMensual` (ventas, ganancia bruta, cuentas por cobrar).
 
-Escritura: `ADMIN`, `VENDEDOR`.  
-Consulta de deuda e historial: todos los roles autenticados.
+### 9.7 Variables de entorno
+
+`DASHBOARD_DIAS_CREDITO`, `DASHBOARD_STOCK_UMBRAL`, `DASHBOARD_STOCK_ROTATION_HIGH`, `DASHBOARD_STOCK_ROTATION_LOW`.
 
 ---
 
-## 8. Usuarios
+## 10. Usuarios
 
-### 8.1 Propósito
+| Rol | Perfil |
+|-----|--------|
+| `ADMIN` | Acceso total incl. usuarios |
+| `USER` | Ventas y cobranzas + lectura |
+| `GUEST` | Solo lectura |
 
-Control de acceso al sistema.
-
-### 8.2 Roles
-
-| Rol | Perfil operativo |
-|-----|------------------|
-| `ADMIN` | Acceso total. Único que puede registrar usuarios. |
-| `VENDEDOR` | Clientes, ventas y cobranzas. |
-| `DEPOSITO` | Productos, compras y stock. |
-
-### 8.3 Atributos
-
-| Campo | Descripción |
-|-------|-------------|
-| `email` | Único. Usado para login. |
-| `password` | Mínimo 6 caracteres. Almacenado hasheado. |
-| `nombre` | Mínimo 2 caracteres. |
-| `rol` | Default `VENDEDOR` al crear. |
-| `activo` | Default `true`. Usuario inactivo no puede iniciar sesión. |
-
-### 8.4 Reglas de negocio
-
-| ID | Regla |
-|----|-------|
-| USR-01 | El login exige usuario activo y no eliminado (`deletedAt = null`). |
-| USR-02 | Solo `ADMIN` puede crear usuarios vía API (`POST /api/auth/register`). |
-| USR-03 | No puede registrarse un email duplicado. |
-| USR-04 | `GET /api/auth/me` devuelve perfil del usuario autenticado (sin contraseña). |
-| USR-05 | El módulo de gestión de usuarios en frontend **no está implementado** (placeholder). No hay listado, edición ni baja de usuarios desde la UI. |
-| USR-06 | No hay endpoints de administración de usuarios (`/api/usuarios`) expuestos; solo servicio interno usado por auth. |
-
-### 8.5 Usuario inicial (seed)
-
-| Campo | Valor por defecto |
-|-------|-------------------|
-| Email | `admin@larutadelvino.com` |
-| Contraseña | `Admin123!` |
-| Rol | `ADMIN` |
-
-Configurable con variables `SEED_ADMIN_EMAIL`, `SEED_ADMIN_PASSWORD`, `SEED_ADMIN_NOMBRE`.
+Gestión en `/usuarios` (solo `ADMIN`). Seed con `SEED_ADMIN_*` en `.env`.
 
 ---
 
-## 9. Entidades relacionadas sin flujo operativo
+## 11. Diagrama de impactos al confirmar
 
-Estas entidades existen en el modelo Prisma pero **no tienen módulo ni reglas de negocio activas** en la aplicación:
+### Compra
+
+```
+Compra (BORRADOR → SOLICITADA → RECIBIDA)
+  ├── Solicitar: descuenta crédito proveedor (si aplica)
+  ├── Recibir: MovimientoStock COMPRA (+) por línea MERCADERIA
+  ├── Recibir: Producto.precioCompra ← precio línea
+  ├── Recibir: CompraDiferencia (opcional, sin impacto stock aún)
+  └── Recibir: Proveedor.saldoCuentaCorriente += total; movimiento CC DEBE
+
+Pago al proveedor (desde modal cuenta corriente)
+  └── PagoProveedor + movimiento CC HABER (monto libre, sin aplicación por pedido)
+```
+
+### NC envases
+
+```
+Nota de crédito (BORRADOR → CONFIRMADA)
+  ├── Proveedor.credito += subtotal (s/IVA)
+  └── Producto.precioDeposito ← precio unitario línea
+  (sin movimiento de stock)
+```
+
+### Venta al contado / cuenta corriente
+
+Igual que antes: stock (mercadería ± envase recibido), precios, cobranza automática o CC.
+
+---
+
+## 12. Entidades sin flujo operativo completo
 
 | Entidad | Estado |
 |---------|--------|
-| `Categoria` | Sin CRUD. |
-| `Presentacion` | Sin CRUD. Compras/ventas no la usan. |
-| `Transferencia` | Sin módulo. |
-| `Proveedor` | Solo listado interno para compras + seed. Sin CRUD en frontend. |
-| `PagoProveedor` / `PagoProveedorAplicacion` | Sin módulo. Compras no impactan cuenta corriente de proveedor. |
-| `MovimientoCuentaCorriente` (proveedor) | Sin flujo para proveedores. |
+| `Transferencia` | Modelo sin módulo |
+| `PagoProveedor` | Pagos desde Caja y cuenta corriente del proveedor |
+| `Presentacion` (tabla) | Compras/ventas usan `Producto` directamente |
+| NC metas / mailing | UI placeholder |
+| Pagos y CC proveedor | Caja (`/caja/pagos`) + modal cuenta corriente en `/proveedores` |
 
 ---
 
-## 10. Diagrama de impactos al confirmar operaciones
+## 13. Reglas pendientes / mejoras
 
-### Confirmar compra
-
-```
-Compra (BORRADOR → RECIBIDA)
-  ├── MovimientoStock COMPRA (+) por línea
-  └── Producto.precioCompra ← precioUnitario de línea
-```
-
-### Confirmar venta al contado
-
-```
-Venta (BORRADOR → CONFIRMADA)
-  ├── MovimientoStock VENTA (−) por línea
-  ├── Producto.precioVenta ← precioUnitario de línea
-  ├── Venta.estadoPago = PAGADO
-  ├── Cobranza automática (montoTotal = total)
-  └── CobranzaAplicacion (100 % a la venta)
-```
-
-### Confirmar venta a cuenta corriente
-
-```
-Venta (BORRADOR → CONFIRMADA)
-  ├── MovimientoStock VENTA (−) por línea
-  ├── Producto.precioVenta ← precioUnitario de línea
-  ├── Venta.estadoPago = PENDIENTE
-  ├── MovimientoCuentaCorriente DEBE
-  └── Cliente.saldoCuentaCorriente += total
-```
-
-### Registrar cobranza manual
-
-```
-Cobranza
-  ├── CobranzaAplicacion por cada venta
-  ├── Venta.estadoPago → PAGADO | PARCIAL
-  ├── MovimientoCuentaCorriente HABER
-  └── Cliente.saldoCuentaCorriente −= montoTotal
-```
+1. Validar `limiteCredito` en ventas a cuenta corriente.
+2. Transiciones `DESPACHADA` / `ENTREGADA` en ventas.
+3. Anulación de documentos confirmados con reversión.
+4. ~~Módulo de pagos a proveedores.~~ (parcial: Caja + cuenta corriente)
+5. Transferencias entre ubicaciones.
+6. Numeración transaccional segura.
+7. NC metas y mailing operativas.
+8. Edición/anulación de cobranzas.
 
 ---
 
-## 11. Reglas pendientes / mejoras sugeridas
-
-Lista de comportamientos **no implementados** que el modelo o el dominio sugieren:
-
-1. **Validar `limiteCredito`** al confirmar ventas a cuenta corriente.
-2. **Estados logísticos de venta:** `DESPACHADA`, `ENTREGADA`.
-3. **Estado intermedio de compra:** `CONFIRMADA` antes de `RECIBIDA`.
-4. **Anulación** de ventas/compras confirmadas con reversión de stock y cuenta corriente.
-5. **Módulo de pagos a proveedores** y cuenta corriente de proveedor.
-6. **Transferencias** entre ubicaciones.
-7. **CRUD de usuarios** en frontend y API de administración.
-8. **Numeración transaccional** sin riesgo de colisión.
-9. **Uso de presentaciones** en compras/ventas para conversión de unidades.
-10. **Edición/anulación de cobranzas** con reversión de aplicaciones y saldo.
-
----
-
-## 12. Referencia rápida de API
+## 14. Referencia rápida de API
 
 | Módulo | Base path | Escritura |
 |--------|-----------|-----------|
-| Auth | `/api/auth` | `register` → ADMIN |
-| Productos | `/api/productos` | ADMIN, DEPOSITO |
-| Clientes | `/api/clientes` | ADMIN, VENDEDOR |
-| Compras | `/api/compras` | ADMIN, DEPOSITO |
-| Ventas | `/api/ventas` | ADMIN, VENDEDOR |
-| Stock | `/api/stock` | movimientos → ADMIN, DEPOSITO |
-| Cobranzas | `/api/cobranzas` | ADMIN, VENDEDOR |
+| Auth | `/api/auth` | login público |
+| Usuarios | `/api/usuarios` | ADMIN |
+| Productos | `/api/productos` | ADMIN |
+| Categorías | `/api/categorias` | lectura |
+| Proveedores | `/api/proveedores` | ADMIN |
+| Compras | `/api/compras` | ADMIN |
+| Notas de crédito | `/api/notas-credito-proveedor` | ADMIN |
+| Ventas | `/api/ventas` | ADMIN, USER |
+| Stock | `/api/stock` | movimientos → ADMIN |
+| Clientes | `/api/clientes` | ADMIN |
+| Cobranzas | `/api/cobranzas` | ADMIN, USER |
+| Caja | `/api/caja` | lectura; líneas reparto → ADMIN |
+| Dashboard | `/api/dashboard` | lectura |
 
 ---
 
-*Última actualización: según implementación del monorepo LaRutaDelVino.*
+*Última actualización: junio 2025.*

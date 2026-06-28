@@ -2,6 +2,7 @@ import { ArcElement, Chart as ChartJS, Legend, Tooltip } from 'chart.js';
 import { Pie } from 'react-chartjs-2';
 import type { SalesByCategoryItem } from '../../types/dashboard';
 import { formatMoneda } from '../../types/dashboard';
+import { indicadorLabel } from '../../utils/indicador-iva';
 import { useChartTheme } from './useChartTheme';
 
 ChartJS.register(ArcElement, Tooltip, Legend);
@@ -95,7 +96,8 @@ export function SalesByCategoryChart({ data }: SalesByCategoryChartProps) {
                 }
                 return [
                   `Porcentaje: ${item.percentage}%`,
-                  `Monto vendido: ${formatMoneda(item.total)}`,
+                  indicadorLabel('Monto vendido', 'sin') +
+                    `: ${formatMoneda(item.total)}`,
                 ];
               },
             },

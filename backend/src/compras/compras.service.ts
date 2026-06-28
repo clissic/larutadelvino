@@ -4,28 +4,38 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import {
   EstadoCompra,
   Prisma,
   TipoLineaDetalle,
   TipoMovimientoStock,
+  ConceptoCuentaCorriente,
+  ReferenciaCuentaCorriente,
+  TerceroTipo,
+  TipoMovimientoCuenta,
 } from '../generated/prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import {
+  calcularCreditoNotasAplicable,
   calcularTotalesDocumento,
   cantidadMovimientoCompra,
 } from '../common/detalle-linea.utils';
 import { validateDetallesCompra } from '../common/detalle-linea.validation';
-import { compraSelect, mapCompra } from './compras.mapper';
+import { compraSelect, mapCompra, type CompraRaw } from './compras.mapper';
 import {
   CompraDetalleDto,
   CreateCompraDto,
+  RecibirCompraDto,
   UpdateCompraDto,
 } from './dto/compra.dto';
 
 @Injectable()
 export class ComprasService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly configService: ConfigService,
+  ) {}
 
   async findAll() {
     const compras = await this.prisma.compra.findMany({
@@ -54,10 +64,12 @@ export class ComprasService {
     await this.ensureUbicacion(dto.ubicacionDestinoId);
     await this.ensureProductos(dto.detalles);
 
-    const totales = this.calcularTotales(
+    const { totales, creditoAplicado } = await this.calcularTotalesCompra(
+      dto.proveedorId,
       dto.detalles,
       dto.descuento ?? 0,
       dto.descuentoPorcentaje ?? 0,
+      dto.usarCredito ?? true,
     );
     const numero = await this.generateNumero();
 
@@ -71,6 +83,7 @@ export class ComprasService {
         subtotal: totales.subtotal,
         descuento: totales.descuento,
         descuentoPorcentaje: totales.descuentoPorcentaje,
+        creditoAplicado,
         total: totales.total,
         observaciones: dto.observaciones?.trim() || null,
         detalles: {
@@ -89,6 +102,8 @@ export class ComprasService {
     if (compra.estado !== EstadoCompra.BORRADOR) {
       throw new ConflictException('Solo se pueden editar compras en borrador');
     }
+
+    const proveedorId = dto.proveedorId ?? compra.proveedorId;
 
     if (dto.proveedorId) {
       await this.ensureProveedor(dto.proveedorId);
@@ -112,10 +127,16 @@ export class ComprasService {
       tipoLinea: d.tipoLinea,
     }));
 
-    const totales = this.calcularTotales(
+    const usarCredito =
+      dto.usarCredito ??
+      (compra.creditoNotas !== undefined && compra.creditoNotas > 0);
+
+    const { totales, creditoAplicado } = await this.calcularTotalesCompra(
+      proveedorId,
       detalles,
       descuento,
       descuentoPorcentaje,
+      usarCredito,
     );
 
     const updated = await this.prisma.$transaction(async (tx) => {
@@ -123,7 +144,7 @@ export class ComprasService {
         await tx.compraDetalle.deleteMany({ where: { compraId: id } });
       }
 
-      return tx.compra.update({
+      await tx.compra.update({
         where: { id },
         data: {
           proveedorId: dto.proveedorId,
@@ -132,6 +153,7 @@ export class ComprasService {
           subtotal: totales.subtotal,
           descuento: totales.descuento,
           descuentoPorcentaje: totales.descuentoPorcentaje,
+          creditoAplicado,
           total: totales.total,
           observaciones:
             dto.observaciones !== undefined
@@ -145,6 +167,10 @@ export class ComprasService {
               }
             : {}),
         },
+      });
+
+      return tx.compra.findUniqueOrThrow({
+        where: { id },
         select: compraSelect,
       });
     });
@@ -152,11 +178,13 @@ export class ComprasService {
     return mapCompra(updated);
   }
 
-  async confirmar(id: string) {
+  async solicitar(id: string) {
     const compra = await this.findOne(id);
 
     if (compra.estado !== EstadoCompra.BORRADOR) {
-      throw new ConflictException('La compra ya fue confirmada o cancelada');
+      throw new ConflictException(
+        'Solo se pueden solicitar compras en borrador',
+      );
     }
 
     if (compra.detalles.length === 0) {
@@ -165,33 +193,143 @@ export class ComprasService {
       );
     }
 
-    await this.ensureStockEnvasesEntregados(
-      compra.ubicacionDestinoId,
-      compra.detalles
-        .filter((d) => d.tipoLinea === TipoLineaDetalle.ENVASE_ENTREGADO)
-        .map((d) => ({
-          productoId: d.productoId,
-          cantidad: d.cantidad,
-          productoNombre: d.productoNombre,
-        })),
-    );
+    const solicitada = await this.prisma.$transaction(async (tx) => {
+      await this.aplicarCreditoProveedor(tx, compra.proveedorId, compra.creditoNotas ?? 0);
 
-    const confirmada = await this.prisma.$transaction(async (tx) => {
+      return tx.compra.update({
+        where: { id },
+        data: { estado: EstadoCompra.SOLICITADA },
+        select: compraSelect,
+      });
+    });
+
+    return mapCompra(solicitada);
+  }
+
+  async recibir(id: string, dto: RecibirCompraDto) {
+    const compra = await this.findOne(id);
+
+    if (compra.estado !== EstadoCompra.SOLICITADA) {
+      throw new ConflictException(
+        'Solo se pueden recibir compras en estado solicitada',
+      );
+    }
+
+    if (dto.diferencias?.length) {
+      await this.ensureDiferenciasValidas(compra, dto.diferencias);
+    }
+
+    const fechaRecepcion = dto.fechaRecepcion
+      ? new Date(dto.fechaRecepcion)
+      : new Date();
+
+    const recibida = await this.prisma.$transaction(async (tx) => {
+      if (dto.diferencias?.length) {
+        await tx.compraDiferencia.createMany({
+          data: dto.diferencias.map((diferencia) => ({
+            compraId: id,
+            productoId: diferencia.productoId,
+            cantidad: diferencia.cantidad,
+            motivo: diferencia.motivo,
+            observaciones: diferencia.observaciones?.trim() || null,
+          })),
+        });
+      }
+
       const compraDb = await tx.compra.update({
         where: { id },
         data: {
           estado: EstadoCompra.RECIBIDA,
-          fechaRecepcion: new Date(),
+          fechaRecepcion,
         },
         select: compraSelect,
       });
 
-      for (const detalle of compraDb.detalles) {
-        const factor = cantidadMovimientoCompra(detalle.tipoLinea);
+      await this.impactarStockRecepcion(tx, compraDb);
+
+      const monto = Number(compraDb.total);
+      const proveedor = await tx.proveedor.update({
+        where: { id: compraDb.proveedorId },
+        data: { saldoCuentaCorriente: { increment: monto } },
+      });
+
+      await tx.movimientoCuentaCorriente.create({
+        data: {
+          terceroTipo: TerceroTipo.PROVEEDOR,
+          proveedorId: compraDb.proveedorId,
+          fecha: fechaRecepcion,
+          tipoMovimiento: TipoMovimientoCuenta.DEBE,
+          concepto: ConceptoCuentaCorriente.COMPRA,
+          referenciaTipo: ReferenciaCuentaCorriente.COMPRA,
+          referenciaId: compraDb.id,
+          monto,
+          saldoResultante: Number(proveedor.saldoCuentaCorriente),
+        },
+      });
+
+      return compraDb;
+    });
+
+    return mapCompra(recibida);
+  }
+
+  /** @deprecated Usar solicitar + recibir */
+  async confirmar(id: string) {
+    await this.solicitar(id);
+    return this.recibir(id, {});
+  }
+
+  private async aplicarCreditoProveedor(
+    tx: Prisma.TransactionClient,
+    proveedorId: string,
+    creditoAplicado: number,
+  ): Promise<void> {
+    if (creditoAplicado <= 0) {
+      return;
+    }
+
+    const proveedor = await tx.proveedor.findUniqueOrThrow({
+      where: { id: proveedorId },
+      select: { credito: true },
+    });
+
+    if (Number(proveedor.credito) < creditoAplicado) {
+      throw new BadRequestException(
+        'El crédito disponible del proveedor es insuficiente para solicitar esta compra',
+      );
+    }
+
+    await tx.proveedor.update({
+      where: { id: proveedorId },
+      data: { credito: { decrement: creditoAplicado } },
+    });
+  }
+
+  private async revertirCreditoProveedor(
+    tx: Prisma.TransactionClient,
+    proveedorId: string,
+    creditoAplicado: number,
+  ): Promise<void> {
+    if (creditoAplicado <= 0) {
+      return;
+    }
+
+    await tx.proveedor.update({
+      where: { id: proveedorId },
+      data: { credito: { increment: creditoAplicado } },
+    });
+  }
+
+  private async impactarStockRecepcion(
+    tx: Prisma.TransactionClient,
+    compraDb: CompraRaw,
+  ): Promise<void> {
+    for (const detalle of compraDb.detalles) {
+      const factor = cantidadMovimientoCompra(detalle.tipoLinea);
+
+      if (factor !== null) {
         const cantidadMovimiento =
-          factor === 1
-            ? detalle.cantidad
-            : detalle.cantidad.mul(-1);
+          factor === 1 ? detalle.cantidad : detalle.cantidad.mul(-1);
 
         await tx.movimientoStock.create({
           data: {
@@ -204,32 +342,67 @@ export class ComprasService {
             fecha: compraDb.fechaRecepcion ?? new Date(),
           },
         });
-
-        if (detalle.tipoLinea === TipoLineaDetalle.MERCADERIA) {
-          await tx.producto.update({
-            where: { id: detalle.productoId },
-            data: { precioCompra: detalle.precioUnitario },
-          });
-        }
       }
 
-      return compraDb;
-    });
+      if (
+        detalle.tipoLinea === TipoLineaDetalle.MERCADERIA ||
+        detalle.tipoLinea === TipoLineaDetalle.ENVASE_COMPRADO
+      ) {
+        await tx.producto.update({
+          where: { id: detalle.productoId },
+          data: { precioCompra: detalle.precioUnitario },
+        });
+      }
+    }
+  }
 
-    return mapCompra(confirmada);
+  private async ensureDiferenciasValidas(
+    compra: Awaited<ReturnType<typeof this.findOne>>,
+    diferencias: RecibirCompraDto['diferencias'],
+  ): Promise<void> {
+    if (!diferencias?.length) {
+      return;
+    }
+
+    const productoIdsPedido = new Set(
+      compra.detalles.map((detalle) => detalle.productoId),
+    );
+
+    for (const diferencia of diferencias) {
+      if (!productoIdsPedido.has(diferencia.productoId)) {
+        throw new BadRequestException(
+          'Las diferencias solo pueden referirse a productos del pedido',
+        );
+      }
+    }
   }
 
   async cancelar(id: string) {
     const compra = await this.findOne(id);
 
-    if (compra.estado !== EstadoCompra.BORRADOR) {
-      throw new ConflictException('Solo se pueden cancelar compras en borrador');
+    if (
+      compra.estado !== EstadoCompra.BORRADOR &&
+      compra.estado !== EstadoCompra.SOLICITADA
+    ) {
+      throw new ConflictException(
+        'Solo se pueden cancelar compras en borrador o solicitadas',
+      );
     }
 
-    const cancelada = await this.prisma.compra.update({
-      where: { id },
-      data: { estado: EstadoCompra.CANCELADA },
-      select: compraSelect,
+    const cancelada = await this.prisma.$transaction(async (tx) => {
+      if (compra.estado === EstadoCompra.SOLICITADA) {
+        await this.revertirCreditoProveedor(
+          tx,
+          compra.proveedorId,
+          compra.creditoNotas ?? 0,
+        );
+      }
+
+      return tx.compra.update({
+        where: { id },
+        data: { estado: EstadoCompra.CANCELADA },
+        select: compraSelect,
+      });
     });
 
     return mapCompra(cancelada);
@@ -248,11 +421,18 @@ export class ComprasService {
   }
 
   async listProveedores() {
-    return this.prisma.proveedor.findMany({
+    const proveedores = await this.prisma.proveedor.findMany({
       where: { deletedAt: null, activo: true },
-      select: { id: true, codigo: true, razonSocial: true },
+      select: { id: true, codigo: true, razonSocial: true, credito: true },
       orderBy: { razonSocial: 'asc' },
     });
+
+    return proveedores.map((proveedor) => ({
+      id: proveedor.id,
+      codigo: proveedor.codigo,
+      razonSocial: proveedor.razonSocial,
+      credito: Number(proveedor.credito),
+    }));
   }
 
   async listUbicaciones() {
@@ -263,12 +443,46 @@ export class ComprasService {
     });
   }
 
-  private calcularTotales(
+  private async calcularTotalesCompra(
+    proveedorId: string,
     detalles: CompraDetalleDto[],
     descuentoMonto: number,
     descuentoPorcentaje: number,
+    usarCredito = true,
   ) {
-    return calcularTotalesDocumento(detalles, descuentoMonto, descuentoPorcentaje);
+    const proveedor = await this.prisma.proveedor.findFirst({
+      where: { id: proveedorId, deletedAt: null },
+      select: { credito: true },
+    });
+
+    if (!proveedor) {
+      throw new NotFoundException(`Proveedor ${proveedorId} no encontrado`);
+    }
+
+    const iva = this.configService.get<number>('impuestos.iva', 22);
+    const preview = calcularTotalesDocumento(
+      detalles,
+      descuentoMonto,
+      descuentoPorcentaje,
+      iva,
+      0,
+    );
+    const creditoAplicado = usarCredito
+      ? calcularCreditoNotasAplicable(
+          preview.subtotalMercaderia,
+          preview.creditoEnvases,
+          Number(proveedor.credito),
+        )
+      : 0;
+    const totales = calcularTotalesDocumento(
+      detalles,
+      descuentoMonto,
+      descuentoPorcentaje,
+      iva,
+      creditoAplicado,
+    );
+
+    return { totales, creditoAplicado };
   }
 
   private async generateNumero(): Promise<string> {
@@ -318,32 +532,5 @@ export class ComprasService {
         categoriaNombre: p.categoria?.nombre ?? null,
       })),
     );
-  }
-
-  private async ensureStockEnvasesEntregados(
-    ubicacionId: string,
-    detalles: Array<{
-      productoId: string;
-      cantidad: number;
-      productoNombre: string;
-    }>,
-  ): Promise<void> {
-    for (const detalle of detalles) {
-      const result = await this.prisma.movimientoStock.aggregate({
-        where: {
-          productoId: detalle.productoId,
-          ubicacionId,
-        },
-        _sum: { cantidad: true },
-      });
-
-      const disponible = Number(result._sum.cantidad ?? 0);
-
-      if (disponible < detalle.cantidad) {
-        throw new ConflictException(
-          `Stock insuficiente de envases para "${detalle.productoNombre}". Disponible: ${disponible}`,
-        );
-      }
-    }
   }
 }

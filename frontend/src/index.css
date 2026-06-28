@@ -200,6 +200,12 @@ body {
   color: #fff;
 }
 
+.stock-cantidad-value {
+  font-size: 2rem;
+  font-weight: 600;
+  line-height: 1.1;
+}
+
 .app-data-table-card .pagination .page-item.disabled .page-link {
   background-color: var(--bs-secondary-bg);
   border-color: var(--bs-border-color);
@@ -317,6 +323,92 @@ body {
   font-weight: 600;
   color: var(--bs-body-color);
   text-transform: capitalize;
+}
+
+.dashboard-page__period-input {
+  min-width: 10.5rem;
+  max-width: 100%;
+}
+
+.dashboard-kpi-primary--interactive {
+  cursor: pointer;
+}
+
+.dashboard-kpi-primary--interactive:focus-visible {
+  outline: 2px solid var(--bs-primary);
+  outline-offset: 2px;
+}
+
+.dashboard-kpi-primary--link {
+  transition: transform 0.15s ease, box-shadow 0.2s ease;
+}
+
+@media (hover: hover) {
+  .dashboard-kpi-primary--interactive:hover,
+  a:has(.dashboard-kpi-primary--link):hover .dashboard-kpi-primary--link {
+    box-shadow: var(--dashboard-shadow-hover);
+    transform: translateY(-1px);
+  }
+}
+
+.dashboard-kpi-primary--info {
+  border-left-color: var(--bs-info);
+}
+
+.dashboard-kpi-primary--danger {
+  border-left-color: var(--bs-danger);
+}
+
+.dashboard-kpi-primary__icon--info {
+  color: var(--bs-info);
+  background-color: rgba(var(--bs-info-rgb), 0.12);
+}
+
+.dashboard-kpi-primary__icon--danger {
+  color: var(--bs-danger);
+  background-color: rgba(var(--bs-danger-rgb), 0.1);
+}
+
+.dashboard-kpi-primary__subtitle {
+  line-height: 1.4;
+}
+
+.dashboard-kpi-secondary__subtitle {
+  line-height: 1.35;
+}
+
+.dashboard-kpi-secondary__icon-wrap--success {
+  color: var(--bs-success);
+  background-color: rgba(var(--bs-success-rgb), 0.1);
+}
+
+.dashboard-kpi-secondary__icon-wrap--warning {
+  color: var(--bs-warning);
+  background-color: rgba(var(--bs-warning-rgb), 0.14);
+}
+
+.dashboard-kpi-secondary--danger {
+  border-color: rgba(var(--bs-danger-rgb), 0.2);
+}
+
+.dashboard-kpi-primary--embedded {
+  border-left-width: 3px;
+  box-shadow: none;
+  background-color: var(--bs-tertiary-bg);
+}
+
+.dashboard-kpi-primary--embedded .dashboard-kpi-primary__value {
+  font-size: clamp(1.25rem, 2.5vw, 1.625rem);
+}
+
+.dashboard-kpi-primary--embedded .dashboard-kpi-primary__icon {
+  width: 2.25rem;
+  height: 2.25rem;
+  font-size: 1rem;
+}
+
+.dashboard-kpi-group {
+  border: 1px solid var(--bs-border-color-translucent);
 }
 
 .dashboard-section__title {

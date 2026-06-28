@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { PageHeader } from '../components/ui/PagePlaceholder';
 import { useAuth } from '../context/AuthContext';
+import { canWriteVentas } from '../lib/permissions';
 import { ApiError } from '../services/api';
 import type { Producto } from '../services/productos.service';
 import { productosService } from '../services/productos.service';
@@ -16,8 +17,11 @@ import type {
 } from '../types/venta';
 import { formatProductoOption } from '../types/producto';
 import { isCategoriaBotellas } from '../types/detalle-linea';
+import { calcularEnvasesVendidosDesdeMercaderia } from '../utils/envase-producto';
 import { parseCantidadEntera, sanitizeCantidadEntera } from '../utils/cantidad';
 import { calcularTotalesDocumento } from '../utils/documento-totales';
+import { useImpuestosIva } from '../hooks/useImpuestosIva';
+import { precioSinIva, subtotalLineaNeto } from '../utils/impuestos';
 import { formatCantidad } from '../types/stock';
 import {
   ESTADO_VENTA_BADGE,
@@ -65,7 +69,7 @@ export function VentaFormPage() {
   const { id } = useParams();
   const navigate = useNavigate();
   const { user } = useAuth();
-  const canEdit = user?.rol === 'ADMIN' || user?.rol === 'VENDEDOR';
+  const canEdit = canWriteVentas(user?.rol);
   const isNew = !id;
 
   const [clientes, setClientes] = useState<ClienteOption[]>([]);
@@ -91,9 +95,15 @@ export function VentaFormPage() {
   const [saving, setSaving] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [envasesVendidosGuardados, setEnvasesVendidosGuardados] = useState<
+    Array<{ productoId: string; cantidad: number; precioUnitario: number }>
+  >([]);
   const [error, setError] = useState<string | null>(null);
 
   const readonly = !canEdit || estado !== 'BORRADOR';
+  const ivaPorcentaje = useImpuestosIva();
+  const descuentoPorcentajeNumero = Number(descuentoPorcentaje) || 0;
+  const descuentoMontoNumero = Number(descuento) || 0;
 
   const productosMercaderia = useMemo(
     () => productos.filter((p) => !isCategoriaBotellas(p.categoriaNombre)),
@@ -145,7 +155,7 @@ export function VentaFormPage() {
           setObservaciones(venta.observaciones ?? '');
           setLineas(
             venta.detalles
-              .filter((d) => d.tipoLinea !== 'ENVASE_RECIBIDO')
+              .filter((d) => d.tipoLinea === 'MERCADERIA' || !d.tipoLinea)
               .map((detalle) => ({
                 key: detalle.id ?? crypto.randomUUID(),
                 productoId: detalle.productoId,
@@ -161,6 +171,15 @@ export function VentaFormPage() {
                 productoId: detalle.productoId,
                 cantidad: String(Math.trunc(detalle.cantidad)),
                 precioUnitario: String(detalle.precioUnitario),
+              })),
+          );
+          setEnvasesVendidosGuardados(
+            venta.detalles
+              .filter((d) => d.tipoLinea === 'ENVASE_VENDIDO')
+              .map((detalle) => ({
+                productoId: detalle.productoId,
+                cantidad: detalle.cantidad,
+                precioUnitario: detalle.precioUnitario,
               })),
           );
         }
@@ -181,32 +200,44 @@ export function VentaFormPage() {
     [stockPorProducto],
   );
 
-  const getStockRestanteParaLinea = useCallback(
-    (lineaKey: string, productoId: string) => {
-      if (!productoId) {
-        return 0;
-      }
-
-      const total = getStockProducto(productoId);
-      const usadoEnOtras = lineas
-        .filter((linea) => linea.key !== lineaKey && linea.productoId === productoId)
-        .reduce((acc, linea) => acc + (Number(linea.cantidad) || 0), 0);
-
-      return Math.max(0, total - usadoEnOtras);
-    },
-    [getStockProducto, lineas],
+  const productosIdsEnLineas = useMemo(
+    () => new Set(lineas.map((linea) => linea.productoId).filter(Boolean)),
+    [lineas],
   );
 
-  const productosDisponibles = useMemo(() => {
-    const idsEnLineas = new Set(
-      lineas.map((linea) => linea.productoId).filter(Boolean),
-    );
+  const productosParaNuevaLinea = useMemo(
+    () =>
+      productosMercaderia.filter(
+        (producto) =>
+          !productosIdsEnLineas.has(producto.id) &&
+          getStockProducto(producto.id) > 0,
+      ),
+    [productosMercaderia, productosIdsEnLineas, getStockProducto],
+  );
 
-    return productosMercaderia.filter(
-      (producto) =>
-        getStockProducto(producto.id) > 0 || idsEnLineas.has(producto.id),
-    );
-  }, [productosMercaderia, getStockProducto, lineas]);
+  const getProductosParaLinea = useCallback(
+    (lineaKey: string) => {
+      const lineaActual = lineas.find((linea) => linea.key === lineaKey);
+      const idsEnOtrasLineas = new Set(
+        lineas
+          .filter((linea) => linea.key !== lineaKey && linea.productoId)
+          .map((linea) => linea.productoId),
+      );
+
+      return productosMercaderia.filter(
+        (producto) =>
+          (getStockProducto(producto.id) > 0 &&
+            !idsEnOtrasLineas.has(producto.id)) ||
+          producto.id === lineaActual?.productoId,
+      );
+    },
+    [getStockProducto, lineas, productosMercaderia],
+  );
+
+  const getMaxCantidadProducto = useCallback(
+    (productoId: string) => getStockProducto(productoId),
+    [getStockProducto],
+  );
 
   useEffect(() => {
     if (!ubicacionOrigenId) {
@@ -245,32 +276,40 @@ export function VentaFormPage() {
             return [{ ...emptyLinea(), productoId: '', cantidad: '0' }];
           }
 
-          return current.map((linea) => {
-            const stockTotal = map[linea.productoId] ?? 0;
+          const idsAsignados = new Set<string>();
 
-            if (!linea.productoId || stockTotal <= 0) {
-              const producto = conStock[0];
-              return {
-                ...linea,
-                productoId: producto.id,
-                cantidad: '1',
-                precioUnitario: String(producto.precioVenta),
-              };
+          return current.map((linea) => {
+            const stockTotal = linea.productoId ? (map[linea.productoId] ?? 0) : 0;
+
+            if (
+              linea.productoId &&
+              stockTotal > 0 &&
+              !idsAsignados.has(linea.productoId)
+            ) {
+              idsAsignados.add(linea.productoId);
+              const cantidadActual = Number(linea.cantidad) || 0;
+              const cantidad = Math.min(
+                cantidadActual > 0 ? cantidadActual : 1,
+                stockTotal,
+              );
+
+              return { ...linea, cantidad: String(cantidad) };
             }
 
-            const usadoEnOtras = current
-              .filter(
-                (otra) =>
-                  otra.key !== linea.key && otra.productoId === linea.productoId,
-              )
-              .reduce((acc, otra) => acc + (Number(otra.cantidad) || 0), 0);
-            const max = Math.max(0, stockTotal - usadoEnOtras);
-            const cantidad = Math.min(
-              Math.max(1, Number(linea.cantidad) || 1),
-              max || 1,
-            );
+            const producto = conStock.find((p) => !idsAsignados.has(p.id));
 
-            return { ...linea, cantidad: String(cantidad) };
+            if (!producto) {
+              return { ...linea, productoId: '', cantidad: '0' };
+            }
+
+            idsAsignados.add(producto.id);
+
+            return {
+              ...linea,
+              productoId: producto.id,
+              cantidad: '1',
+              precioUnitario: String(producto.precioVenta),
+            };
           });
         });
       } catch {
@@ -287,13 +326,48 @@ export function VentaFormPage() {
     };
   }, [ubicacionOrigenId, readonly, productosMercaderia]);
 
+  const lineasEnvasesVendidos = useMemo(() => {
+    if (readonly && envasesVendidosGuardados.length > 0) {
+      return envasesVendidosGuardados
+        .map((detalle) => {
+          const producto = productosEnvases.find(
+            (item) => item.id === detalle.productoId,
+          );
+
+          if (!producto) {
+            return null;
+          }
+
+          return {
+            productoId: detalle.productoId,
+            producto,
+            cantidad: detalle.cantidad,
+            precioUnitario: detalle.precioUnitario,
+          };
+        })
+        .filter((linea) => linea !== null);
+    }
+
+    return calcularEnvasesVendidosDesdeMercaderia(
+      lineas,
+      productosMercaderia,
+      productosEnvases,
+    );
+  }, [
+    lineas,
+    productosMercaderia,
+    productosEnvases,
+    readonly,
+    envasesVendidosGuardados,
+  ]);
+
   function getPrecioMercaderia(linea: LineaForm): number {
     if (readonly) {
       return Number(linea.precioUnitario) || 0;
     }
 
     return (
-      productosMercaderia.find((producto) => producto.id === linea.productoId)
+      productosMercaderia.find((item) => item.id === linea.productoId)
         ?.precioVenta ?? 0
     );
   }
@@ -313,24 +387,46 @@ export function VentaFormPage() {
     );
   }
 
+  function getPrecioUnitarioMostrado(precioConIva: number): number {
+    return precioSinIva(precioConIva, ivaPorcentaje);
+  }
+
   const totales = useMemo(() => {
     const lineasMercaderia = lineas.map((linea) => ({
       cantidad: Number(linea.cantidad) || 0,
-      precioUnitario: getPrecioMercaderia(linea),
+      precioUnitarioConIva: getPrecioMercaderia(linea),
+      esProducto: true,
+    }));
+
+    const lineasEnvasesVendidosTotales = lineasEnvasesVendidos.map((linea) => ({
+      cantidad: linea.cantidad,
+      precioUnitarioConIva: linea.precioUnitario,
+      esProducto: false,
     }));
 
     const lineasCredito = lineasEnvases.map((linea) => ({
       cantidad: Number(linea.cantidad) || 0,
-      precioUnitario: getPrecioEnvase(linea),
+      precioUnitarioConIva: getPrecioEnvase(linea),
     }));
 
     return calcularTotalesDocumento(
-      lineasMercaderia,
+      [...lineasMercaderia, ...lineasEnvasesVendidosTotales],
       lineasCredito,
-      Number(descuento) || 0,
-      Number(descuentoPorcentaje) || 0,
+      descuentoMontoNumero,
+      descuentoPorcentajeNumero,
+      ivaPorcentaje,
     );
-  }, [lineas, lineasEnvases, productosMercaderia, productosEnvases, descuento, descuentoPorcentaje, readonly]);
+  }, [
+    lineas,
+    lineasEnvases,
+    lineasEnvasesVendidos,
+    productosMercaderia,
+    productosEnvases,
+    descuentoMontoNumero,
+    descuentoPorcentajeNumero,
+    ivaPorcentaje,
+    readonly,
+  ]);
 
   function buildPayload(): VentaPayload {
     return {
@@ -350,6 +446,12 @@ export function VentaFormPage() {
           precioUnitario: getPrecioMercaderia(linea),
           tipoLinea: 'MERCADERIA' as const,
         })),
+        ...lineasEnvasesVendidos.map((linea) => ({
+          productoId: linea.productoId,
+          cantidad: linea.cantidad,
+          precioUnitario: linea.precioUnitario,
+          tipoLinea: 'ENVASE_VENDIDO' as const,
+        })),
         ...lineasEnvases.map((linea) => ({
           productoId: linea.productoId,
           cantidad: parseCantidadEntera(linea.cantidad),
@@ -360,9 +462,52 @@ export function VentaFormPage() {
     };
   }
 
+  function validarStockLineas(): string | null {
+    const idsVistos = new Set<string>();
+
+    for (const linea of lineas) {
+      if (!linea.productoId) {
+        return 'Seleccioná un producto en cada línea de mercadería';
+      }
+
+      if (idsVistos.has(linea.productoId)) {
+        const producto = productosMercaderia.find((p) => p.id === linea.productoId);
+        const nombre = producto
+          ? formatProductoOption(producto.codigo, producto)
+          : linea.productoId;
+        return `El producto "${nombre}" está en más de una línea. Ajustá la cantidad en una sola línea.`;
+      }
+
+      idsVistos.add(linea.productoId);
+
+      const cantidad = parseCantidadEntera(linea.cantidad);
+      if (cantidad <= 0) {
+        return 'Cada línea debe tener una cantidad mayor a cero';
+      }
+
+      const stock = getStockProducto(linea.productoId);
+      if (cantidad > stock) {
+        const producto = productosMercaderia.find((p) => p.id === linea.productoId);
+        const nombre = producto
+          ? formatProductoOption(producto.codigo, producto)
+          : linea.productoId;
+        return `Stock insuficiente para "${nombre}". Disponible: ${formatCantidad(stock)}, solicitado: ${formatCantidad(cantidad)}`;
+      }
+    }
+
+    return null;
+  }
+
   async function handleSave() {
     setSaving(true);
     setError(null);
+
+    const errorStock = validarStockLineas();
+    if (errorStock) {
+      setError(errorStock);
+      setSaving(false);
+      return;
+    }
 
     try {
       const payload = buildPayload();
@@ -375,6 +520,15 @@ export function VentaFormPage() {
         const venta = await ventasService.get(id);
         setEstado(venta.estado);
         setNumero(venta.numero);
+        setEnvasesVendidosGuardados(
+          venta.detalles
+            .filter((d) => d.tipoLinea === 'ENVASE_VENDIDO')
+            .map((detalle) => ({
+              productoId: detalle.productoId,
+              cantidad: detalle.cantidad,
+              precioUnitario: detalle.precioUnitario,
+            })),
+        );
       }
     } catch (err) {
       setError(
@@ -428,6 +582,13 @@ export function VentaFormPage() {
     setConfirming(true);
     setError(null);
 
+    const errorStock = validarStockLineas();
+    if (errorStock) {
+      setError(errorStock);
+      setConfirming(false);
+      return;
+    }
+
     try {
       await ventasService.update(id, buildPayload());
       await ventasService.confirmar(id);
@@ -442,20 +603,20 @@ export function VentaFormPage() {
   }
 
   function addLinea() {
-    const producto = productosDisponibles.find(
-      (p) => getStockProducto(p.id) > 0,
-    );
+    const producto = productosParaNuevaLinea[0];
 
     if (!producto) {
       return;
     }
+
+    const stock = getStockProducto(producto.id);
 
     setLineas((current) => [
       ...current,
       {
         key: crypto.randomUUID(),
         productoId: producto.id,
-        cantidad: '1',
+        cantidad: String(Math.min(1, stock)),
         precioUnitario: String(producto.precioVenta),
       },
     ]);
@@ -509,15 +670,17 @@ export function VentaFormPage() {
   }
 
   function onProductoChange(key: string, productoId: string) {
-    const max = getStockRestanteParaLinea(key, productoId);
+    const producto = productosMercaderia.find((p) => p.id === productoId);
+    const max = getMaxCantidadProducto(productoId);
     updateLinea(key, {
       productoId,
       cantidad: max > 0 ? '1' : '0',
+      precioUnitario: String(producto?.precioVenta ?? 0),
     });
   }
 
   function onCantidadChange(key: string, productoId: string, value: string) {
-    const max = getStockRestanteParaLinea(key, productoId);
+    const max = getMaxCantidadProducto(productoId);
     updateLinea(key, {
       cantidad: max > 0 ? clampCantidadEntera(value, max) : '0',
     });
@@ -780,9 +943,7 @@ export function VentaFormPage() {
               type="button"
               className="btn btn-sm btn-outline-primary"
               onClick={addLinea}
-              disabled={productosDisponibles.every(
-                (p) => getStockProducto(p.id) <= 0,
-              )}
+              disabled={productosParaNuevaLinea.length === 0}
             >
               <i className="bi bi-plus-lg me-1" />
               Agregar línea
@@ -796,29 +957,23 @@ export function VentaFormPage() {
                 <th>Producto</th>
                 <th style={{ width: 120 }}>Cantidad</th>
                 <th className="text-end" style={{ width: 90 }}>Stock</th>
-                <th style={{ width: 140 }}>Precio unit.</th>
+                <th style={{ width: 140 }}>Precio unit. s/IVA</th>
                 <th className="text-end" style={{ width: 120 }}>Subtotal</th>
                 {!readonly ? <th style={{ width: 60 }} /> : null}
               </tr>
             </thead>
             <tbody>
               {lineas.map((linea) => {
-                const precioUnitario = getPrecioMercaderia(linea);
-                const subtotalLinea =
-                  (Number(linea.cantidad) || 0) * precioUnitario;
-                const stockTotal = getStockProducto(linea.productoId);
-                const stockRestante = getStockRestanteParaLinea(
-                  linea.key,
-                  linea.productoId,
+                const precioConIva = getPrecioMercaderia(linea);
+                const precioUnitario = getPrecioUnitarioMostrado(precioConIva);
+                const subtotalLinea = subtotalLineaNeto(
+                  Number(linea.cantidad) || 0,
+                  precioConIva,
+                  ivaPorcentaje,
                 );
-                const opcionesProducto = productosDisponibles.some(
-                  (p) => p.id === linea.productoId,
-                )
-                  ? productosDisponibles
-                  : [
-                      ...productosDisponibles,
-                      ...productosMercaderia.filter((p) => p.id === linea.productoId),
-                    ];
+                const stockTotal = getStockProducto(linea.productoId);
+                const maxCantidad = getMaxCantidadProducto(linea.productoId);
+                const opcionesProducto = getProductosParaLinea(linea.key);
 
                 return (
                   <tr key={linea.key}>
@@ -847,7 +1002,7 @@ export function VentaFormPage() {
                       <input
                         type="number"
                         min="1"
-                        max={stockRestante > 0 ? stockRestante : undefined}
+                        max={maxCantidad > 0 ? maxCantidad : undefined}
                         step="1"
                         className="form-control form-control-sm"
                         value={linea.cantidad}
@@ -858,7 +1013,7 @@ export function VentaFormPage() {
                             e.target.value,
                           )
                         }
-                        disabled={readonly || stockRestante <= 0}
+                        disabled={readonly || maxCantidad <= 0}
                         required
                       />
                     </td>
@@ -893,6 +1048,49 @@ export function VentaFormPage() {
         </div>
       </div>
 
+      {lineasEnvasesVendidos.length > 0 ? (
+        <div className="card border-0 shadow-sm mb-4 app-data-table-card">
+          <div className="card-header">
+            <span className="fw-semibold">Envases vendidos</span>
+          </div>
+          <div className="table-responsive">
+            <table className="table table-hover align-middle mb-0">
+              <thead>
+                <tr>
+                  <th>Envase</th>
+                  <th style={{ width: 120 }}>Cantidad</th>
+                  <th style={{ width: 140 }}>Precio venta s/IVA</th>
+                  <th className="text-end" style={{ width: 120 }}>Subtotal</th>
+                </tr>
+              </thead>
+              <tbody>
+                {lineasEnvasesVendidos.map((linea) => {
+                  const precioUnitario = getPrecioUnitarioMostrado(linea.precioUnitario);
+                  const subtotalLinea = subtotalLineaNeto(
+                    linea.cantidad,
+                    linea.precioUnitario,
+                    ivaPorcentaje,
+                  );
+
+                  return (
+                    <tr key={linea.productoId}>
+                      <td>
+                        {formatProductoOption(linea.producto.codigo, linea.producto)}
+                      </td>
+                      <td>{linea.cantidad}</td>
+                      <td className="text-end">
+                        {formatMoneda(precioUnitario)}
+                      </td>
+                      <td className="text-end">{formatMoneda(subtotalLinea)}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      ) : null}
+
       <div className="card border-0 shadow-sm mb-4 app-data-table-card">
         <div className="card-header d-flex justify-content-between align-items-center">
           <span className="fw-semibold">Envases recibidos</span>
@@ -919,16 +1117,20 @@ export function VentaFormPage() {
                 <tr>
                   <th>Envase</th>
                   <th style={{ width: 120 }}>Cantidad</th>
-                  <th style={{ width: 140 }}>Precio depósito</th>
+                  <th style={{ width: 140 }}>Precio depósito s/IVA</th>
                   <th className="text-end" style={{ width: 120 }}>Crédito</th>
                   {!readonly ? <th style={{ width: 60 }} /> : null}
                 </tr>
               </thead>
               <tbody>
                 {lineasEnvases.map((linea) => {
-                  const precioUnitario = getPrecioEnvase(linea);
-                  const credito =
-                    (Number(linea.cantidad) || 0) * precioUnitario;
+                  const precioConIva = getPrecioEnvase(linea);
+                  const precioUnitario = getPrecioUnitarioMostrado(precioConIva);
+                  const credito = subtotalLineaNeto(
+                    Number(linea.cantidad) || 0,
+                    precioConIva,
+                    ivaPorcentaje,
+                  );
 
                   return (
                     <tr key={linea.key}>
@@ -1010,13 +1212,22 @@ export function VentaFormPage() {
         )}
         <div className="card-footer">
           <div className="d-flex flex-column align-items-end gap-1">
-            <div>Subtotal mercadería: {formatMoneda(totales.subtotalMercaderia)}</div>
-            {totales.creditoEnvases > 0 ? (
-              <div className="text-success">
-                Crédito por envases: −{formatMoneda(totales.creditoEnvases)}
+            <div>
+              Subtotal productos (s/IVA):{' '}
+              {formatMoneda(totales.subtotalProductos)}
+            </div>
+            {totales.subtotalEnvasesComprados > 0 ? (
+              <div>
+                Envases vendidos (s/IVA):{' '}
+                {formatMoneda(totales.subtotalEnvasesComprados)}
               </div>
             ) : null}
-            <div>Subtotal: {formatMoneda(totales.subtotal)}</div>
+            {totales.creditoEnvases > 0 ? (
+              <div className="text-success">
+                Crédito por envases (s/IVA): −{formatMoneda(totales.creditoEnvases)}
+              </div>
+            ) : null}
+            <div>Subtotal (s/IVA): {formatMoneda(totales.subtotal)}</div>
             {totales.descuentoPorcentajeMonto > 0 ? (
               <div>
                 Descuento ({descuentoPorcentaje}%):{' '}
@@ -1026,9 +1237,13 @@ export function VentaFormPage() {
             {totales.descuentoMonto > 0 ? (
               <div>Descuento ($): {formatMoneda(totales.descuentoMonto)}</div>
             ) : null}
-            {totales.descuentoTotal > 0 ? (
-              <div>Descuento total: {formatMoneda(totales.descuentoTotal)}</div>
-            ) : null}
+            <div>
+              Subtotal neto (s/IVA):{' '}
+              {formatMoneda(totales.subtotalNetoConDescuentoMonto)}
+            </div>
+            <div>
+              IVA ({ivaPorcentaje}%): {formatMoneda(totales.montoIva)}
+            </div>
             <div className="fw-semibold fs-5">
               Total a cobrar: {formatMoneda(totales.total)}
             </div>

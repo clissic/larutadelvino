@@ -1,8 +1,16 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ProductoFormModal } from '../components/productos/ProductoFormModal';
+import { ProductosFilters } from '../components/productos/ProductosFilters';
 import { ProductosTable } from '../components/productos/ProductosTable';
+import {
+  EMPTY_PRODUCTO_FILTERS,
+  filterProductos,
+  hasActiveProductoFilters,
+  type ProductoTableFilters,
+} from '../components/productos/productoTableFilters';
 import { PageHeader } from '../components/ui/PagePlaceholder';
 import { useAuth } from '../context/AuthContext';
+import { canWriteCatalogo } from '../lib/permissions';
 import { ApiError } from '../services/api';
 import {
   productosService,
@@ -15,7 +23,7 @@ import { formatNombreProducto } from '../types/producto';
 
 export function ProductosPage() {
   const { user } = useAuth();
-  const canEdit = user?.rol === 'ADMIN' || user?.rol === 'DEPOSITO';
+  const canEdit = canWriteCatalogo(user?.rol);
 
   const [productos, setProductos] = useState<Producto[]>([]);
   const [bodegas, setBodegas] = useState<Proveedor[]>([]);
@@ -27,6 +35,14 @@ export function ProductosPage() {
   const [selected, setSelected] = useState<Producto | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Producto | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [filters, setFilters] = useState<ProductoTableFilters>(
+    EMPTY_PRODUCTO_FILTERS,
+  );
+
+  const filteredProductos = useMemo(
+    () => filterProductos(productos, filters),
+    [productos, filters],
+  );
 
   const loadProductos = useCallback(async () => {
     setLoading(true);
@@ -151,12 +167,24 @@ export function ProductosPage() {
           </div>
         </div>
       ) : (
-        <ProductosTable
-          productos={productos}
-          canEdit={canEdit}
-          onEdit={openEdit}
-          onDelete={setDeleteTarget}
-        />
+        <>
+          <ProductosFilters
+            productos={productos}
+            filters={filters}
+            onChange={setFilters}
+          />
+          <ProductosTable
+            productos={filteredProductos}
+            canEdit={canEdit}
+            emptyMessage={
+              productos.length > 0 && hasActiveProductoFilters(filters)
+                ? 'No hay productos que coincidan con los filtros seleccionados.'
+                : 'No hay productos cargados.'
+            }
+            onEdit={openEdit}
+            onDelete={setDeleteTarget}
+          />
+        </>
       )}
 
       <ProductoFormModal

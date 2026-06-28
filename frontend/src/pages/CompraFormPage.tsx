@@ -1,23 +1,34 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { PageHeader } from '../components/ui/PagePlaceholder';
+import { RecibirCompraModal } from '../components/compras/RecibirCompraModal';
 import { useAuth } from '../context/AuthContext';
+import { canWriteCatalogo } from '../lib/permissions';
 import { ApiError } from '../services/api';
 import { comprasService } from '../services/compras.service';
 import type { Producto } from '../services/productos.service';
 import { productosService } from '../services/productos.service';
-import { stockService } from '../services/stock.service';
-import type { CompraPayload, ProveedorOption, UbicacionOption } from '../types/compra';
+import type {
+  Compra,
+  CompraPayload,
+  ProveedorOption,
+  RecibirCompraPayload,
+  UbicacionOption,
+} from '../types/compra';
 import {
   ESTADO_COMPRA_BADGE,
   ESTADO_COMPRA_LABELS,
+  formatFecha,
   formatMoneda,
+  MOTIVO_DIFERENCIA_LABELS,
 } from '../types/compra';
 import { isCategoriaBotellas } from '../types/detalle-linea';
 import { formatProductoOption } from '../types/producto';
-import { formatCantidad } from '../types/stock';
+import { calcularEnvasesCompradosDesdeMercaderia } from '../utils/envase-producto';
 import { parseCantidadEntera, sanitizeCantidadEntera } from '../utils/cantidad';
-import { calcularTotalesDocumento } from '../utils/documento-totales';
+import { calcularCreditoNotasAplicable, calcularTotalesDocumento } from '../utils/documento-totales';
+import { useImpuestosIva } from '../hooks/useImpuestosIva';
+import { precioSinIva, subtotalLineaNeto } from '../utils/impuestos';
 
 interface LineaForm {
   key: string;
@@ -39,25 +50,11 @@ function emptyLinea(): LineaForm {
   };
 }
 
-function clampCantidadEntera(value: string, max: number): string {
-  const sanitized = sanitizeCantidadEntera(value);
-  if (!sanitized) {
-    return sanitized;
-  }
-
-  const cantidad = Number.parseInt(sanitized, 10);
-  if (cantidad > max) {
-    return String(max);
-  }
-
-  return sanitized;
-}
-
 export function CompraFormPage() {
   const { id } = useParams();
   const navigate = useNavigate();
   const { user } = useAuth();
-  const canEdit = user?.rol === 'ADMIN' || user?.rol === 'DEPOSITO';
+  const canEdit = canWriteCatalogo(user?.rol);
   const isNew = !id;
 
   const [proveedores, setProveedores] = useState<ProveedorOption[]>([]);
@@ -70,19 +67,28 @@ export function CompraFormPage() {
   const [descuentoPorcentaje, setDescuentoPorcentaje] = useState('0');
   const [observaciones, setObservaciones] = useState('');
   const [lineas, setLineas] = useState<LineaForm[]>([emptyLinea()]);
-  const [lineasEnvases, setLineasEnvases] = useState<LineaForm[]>([]);
-  const [stockPorProducto, setStockPorProducto] = useState<Record<string, number>>(
-    {},
-  );
+  const [creditoNotasGuardado, setCreditoNotasGuardado] = useState(0);
+  const [usarCredito, setUsarCredito] = useState(true);
   const [estado, setEstado] = useState<string>('BORRADOR');
+  const [compraActual, setCompraActual] = useState<Compra | null>(null);
+  const [diferencias, setDiferencias] = useState<Compra['diferencias']>([]);
   const [numero, setNumero] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-  const [confirming, setConfirming] = useState(false);
+  const [solicitando, setSolicitando] = useState(false);
+  const [recibiendo, setRecibiendo] = useState(false);
+  const [cancelando, setCancelando] = useState(false);
+  const [recibirModalOpen, setRecibirModalOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [envasesCompradosGuardados, setEnvasesCompradosGuardados] = useState<
+    Array<{ productoId: string; cantidad: number; precioUnitario: number }>
+  >([]);
   const [error, setError] = useState<string | null>(null);
 
   const readonly = !canEdit || estado !== 'BORRADOR';
+  const ivaPorcentaje = useImpuestosIva();
+  const descuentoPorcentajeNumero = Number(descuentoPorcentaje) || 0;
+  const descuentoMontoNumero = Number(descuento) || 0;
 
   const productosMercaderia = useMemo(
     () => productos.filter((p) => !isCategoriaBotellas(p.categoriaNombre)),
@@ -93,6 +99,40 @@ export function CompraFormPage() {
     () => productos.filter((p) => isCategoriaBotellas(p.categoriaNombre)),
     [productos],
   );
+
+  function applyCompraToState(compra: Compra) {
+    setCompraActual(compra);
+    setNumero(compra.numero);
+    setEstado(compra.estado);
+    setProveedorId(compra.proveedorId);
+    setUbicacionDestinoId(compra.ubicacionDestinoId);
+    setFecha(compra.fecha.slice(0, 10));
+    setDescuento(String(compra.descuento));
+    setDescuentoPorcentaje(String(compra.descuentoPorcentaje ?? 0));
+    setObservaciones(compra.observaciones ?? '');
+    setLineas(
+      compra.detalles
+        .filter((d) => d.tipoLinea === 'MERCADERIA' || !d.tipoLinea)
+        .map((detalle) => ({
+          key: detalle.id ?? crypto.randomUUID(),
+          productoId: detalle.productoId,
+          cantidad: String(Math.trunc(detalle.cantidad)),
+          precioUnitario: String(detalle.precioUnitario),
+        })),
+    );
+    setEnvasesCompradosGuardados(
+      compra.detalles
+        .filter((d) => d.tipoLinea === 'ENVASE_COMPRADO')
+        .map((detalle) => ({
+          productoId: detalle.productoId,
+          cantidad: detalle.cantidad,
+          precioUnitario: detalle.precioUnitario,
+        })),
+    );
+    setCreditoNotasGuardado(compra.creditoNotas ?? 0);
+    setUsarCredito((compra.creditoNotas ?? 0) > 0);
+    setDiferencias(compra.diferencias ?? []);
+  }
 
   useEffect(() => {
     async function loadCatalogos() {
@@ -127,37 +167,9 @@ export function CompraFormPage() {
               },
             ]);
           }
-          setLineasEnvases([]);
         } else if (id) {
           const compra = await comprasService.get(id);
-          setNumero(compra.numero);
-          setEstado(compra.estado);
-          setProveedorId(compra.proveedorId);
-          setUbicacionDestinoId(compra.ubicacionDestinoId);
-          setFecha(compra.fecha.slice(0, 10));
-          setDescuento(String(compra.descuento));
-          setDescuentoPorcentaje(String(compra.descuentoPorcentaje ?? 0));
-          setObservaciones(compra.observaciones ?? '');
-          setLineas(
-            compra.detalles
-              .filter((d) => d.tipoLinea !== 'ENVASE_ENTREGADO')
-              .map((detalle) => ({
-                key: detalle.id ?? crypto.randomUUID(),
-                productoId: detalle.productoId,
-                cantidad: String(Math.trunc(detalle.cantidad)),
-                precioUnitario: String(detalle.precioUnitario),
-              })),
-          );
-          setLineasEnvases(
-            compra.detalles
-              .filter((d) => d.tipoLinea === 'ENVASE_ENTREGADO')
-              .map((detalle) => ({
-                key: detalle.id ?? crypto.randomUUID(),
-                productoId: detalle.productoId,
-                cantidad: String(Math.trunc(detalle.cantidad)),
-                precioUnitario: String(detalle.precioUnitario),
-              })),
-          );
+          applyCompraToState(compra);
         }
       } catch (err) {
         setError(
@@ -171,92 +183,43 @@ export function CompraFormPage() {
     void loadCatalogos();
   }, [id, isNew]);
 
-  const getStockProducto = useCallback(
-    (productoId: string) => stockPorProducto[productoId] ?? 0,
-    [stockPorProducto],
-  );
+  const proveedorCredito =
+    proveedores.find((proveedor) => proveedor.id === proveedorId)?.credito ?? 0;
 
-  const getStockRestanteParaEnvase = useCallback(
-    (lineaKey: string, productoId: string) => {
-      if (!productoId) {
-        return 0;
-      }
-
-      const total = getStockProducto(productoId);
-      const usadoEnOtras = lineasEnvases
-        .filter(
-          (linea) => linea.key !== lineaKey && linea.productoId === productoId,
-        )
-        .reduce((acc, linea) => acc + (Number(linea.cantidad) || 0), 0);
-
-      return Math.max(0, total - usadoEnOtras);
-    },
-    [getStockProducto, lineasEnvases],
-  );
-
-  useEffect(() => {
-    if (!ubicacionDestinoId) {
-      return;
-    }
-
-    let cancelled = false;
-
-    async function loadStock() {
-      try {
-        const items = await stockService.getStockActual({
-          ubicacionId: ubicacionDestinoId,
-        });
-
-        if (cancelled) {
-          return;
-        }
-
-        const map: Record<string, number> = {};
-        for (const item of items) {
-          map[item.productoId] = item.cantidad;
-        }
-
-        setStockPorProducto(map);
-
-        if (!readonly) {
-          setLineasEnvases((current) =>
-            current.map((linea) => {
-              if (!linea.productoId) {
-                return linea;
-              }
-
-              const usadoEnOtras = current
-                .filter(
-                  (otra) =>
-                    otra.key !== linea.key && otra.productoId === linea.productoId,
-                )
-                .reduce((acc, otra) => acc + (Number(otra.cantidad) || 0), 0);
-              const max = Math.max(0, (map[linea.productoId] ?? 0) - usadoEnOtras);
-              const cantidad = Math.min(
-                Math.max(1, Number(linea.cantidad) || 1),
-                max || 1,
-              );
-
-              return {
-                ...linea,
-                cantidad: max > 0 ? String(cantidad) : '0',
-              };
-            }),
+  const lineasEnvasesComprados = useMemo(() => {
+    if (readonly && envasesCompradosGuardados.length > 0) {
+      return envasesCompradosGuardados
+        .map((detalle) => {
+          const producto = productosEnvases.find(
+            (item) => item.id === detalle.productoId,
           );
-        }
-      } catch {
-        if (!cancelled) {
-          setStockPorProducto({});
-        }
-      }
+
+          if (!producto) {
+            return null;
+          }
+
+          return {
+            productoId: detalle.productoId,
+            producto,
+            cantidad: detalle.cantidad,
+            precioUnitario: detalle.precioUnitario,
+          };
+        })
+        .filter((linea) => linea !== null);
     }
 
-    void loadStock();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [ubicacionDestinoId, readonly]);
+    return calcularEnvasesCompradosDesdeMercaderia(
+      lineas,
+      productosMercaderia,
+      productosEnvases,
+    );
+  }, [
+    lineas,
+    productosMercaderia,
+    productosEnvases,
+    readonly,
+    envasesCompradosGuardados,
+  ]);
 
   function getPrecioMercaderia(linea: LineaForm): number {
     if (readonly) {
@@ -269,35 +232,62 @@ export function CompraFormPage() {
     );
   }
 
-  function getPrecioEnvase(linea: LineaForm): number {
-    if (readonly) {
-      return Number(linea.precioUnitario) || 0;
-    }
-
-    return (
-      productosEnvases.find((producto) => producto.id === linea.productoId)
-        ?.precioDeposito ?? 0
-    );
+  function getPrecioUnitarioMostrado(precioConIva: number): number {
+    return precioSinIva(precioConIva, ivaPorcentaje);
   }
 
   const totales = useMemo(() => {
     const lineasMercaderia = lineas.map((linea) => ({
       cantidad: Number(linea.cantidad) || 0,
-      precioUnitario: getPrecioMercaderia(linea),
+      precioUnitarioConIva: getPrecioMercaderia(linea),
+      esProducto: true,
     }));
 
-    const lineasCredito = lineasEnvases.map((linea) => ({
-      cantidad: Number(linea.cantidad) || 0,
-      precioUnitario: getPrecioEnvase(linea),
+    const lineasEnvasesCompradosTotales = lineasEnvasesComprados.map((linea) => ({
+      cantidad: linea.cantidad,
+      precioUnitarioConIva: linea.precioUnitario,
+      esProducto: false,
     }));
+
+    const preview = calcularTotalesDocumento(
+      [...lineasMercaderia, ...lineasEnvasesCompradosTotales],
+      [],
+      descuentoMontoNumero,
+      descuentoPorcentajeNumero,
+      ivaPorcentaje,
+      0,
+    );
+
+    const creditoNotas = readonly
+      ? creditoNotasGuardado
+      : usarCredito
+        ? calcularCreditoNotasAplicable(
+            preview.subtotalMercaderia,
+            preview.creditoEnvases,
+            proveedorCredito,
+          )
+        : 0;
 
     return calcularTotalesDocumento(
-      lineasMercaderia,
-      lineasCredito,
-      Number(descuento) || 0,
-      Number(descuentoPorcentaje) || 0,
+      [...lineasMercaderia, ...lineasEnvasesCompradosTotales],
+      [],
+      descuentoMontoNumero,
+      descuentoPorcentajeNumero,
+      ivaPorcentaje,
+      creditoNotas,
     );
-  }, [lineas, lineasEnvases, productosMercaderia, productosEnvases, descuento, descuentoPorcentaje, readonly]);
+  }, [
+    lineas,
+    lineasEnvasesComprados,
+    productosMercaderia,
+    descuentoMontoNumero,
+    descuentoPorcentajeNumero,
+    ivaPorcentaje,
+    proveedorCredito,
+    creditoNotasGuardado,
+    usarCredito,
+    readonly,
+  ]);
 
   function buildPayload(): CompraPayload {
     return {
@@ -307,6 +297,7 @@ export function CompraFormPage() {
       descuento: Number(descuento) || 0,
       descuentoPorcentaje: Number(descuentoPorcentaje) || 0,
       observaciones: observaciones.trim() || undefined,
+      usarCredito,
       detalles: [
         ...lineas.map((linea) => ({
           productoId: linea.productoId,
@@ -314,11 +305,11 @@ export function CompraFormPage() {
           precioUnitario: getPrecioMercaderia(linea),
           tipoLinea: 'MERCADERIA' as const,
         })),
-        ...lineasEnvases.map((linea) => ({
+        ...lineasEnvasesComprados.map((linea) => ({
           productoId: linea.productoId,
-          cantidad: parseCantidadEntera(linea.cantidad),
-          precioUnitario: getPrecioEnvase(linea),
-          tipoLinea: 'ENVASE_ENTREGADO' as const,
+          cantidad: linea.cantidad,
+          precioUnitario: linea.precioUnitario,
+          tipoLinea: 'ENVASE_COMPRADO' as const,
         })),
       ],
     };
@@ -335,10 +326,8 @@ export function CompraFormPage() {
         const compra = await comprasService.create(payload);
         navigate(`/compras/${compra.id}`, { replace: true });
       } else if (id) {
-        await comprasService.update(id, payload);
-        const compra = await comprasService.get(id);
-        setEstado(compra.estado);
-        setNumero(compra.numero);
+        const compra = await comprasService.update(id, payload);
+        applyCompraToState(compra);
       }
     } catch (err) {
       setError(
@@ -384,24 +373,74 @@ export function CompraFormPage() {
     }
   }
 
-  async function handleConfirmar() {
+  async function handleSolicitar() {
     if (!id) {
       return;
     }
 
-    setConfirming(true);
+    setSolicitando(true);
     setError(null);
 
     try {
       await comprasService.update(id, buildPayload());
-      await comprasService.confirmar(id);
+      const compra = await comprasService.solicitar(id);
+      applyCompraToState(compra);
+    } catch (err) {
+      setError(
+        err instanceof ApiError ? err.message : 'No se pudo solicitar la compra',
+      );
+    } finally {
+      setSolicitando(false);
+    }
+  }
+
+  async function handleRecibir(payload: RecibirCompraPayload) {
+    if (!id) {
+      return;
+    }
+
+    setRecibiendo(true);
+    setError(null);
+
+    try {
+      const compra = await comprasService.recibir(id, payload);
+      applyCompraToState(compra);
+      setRecibirModalOpen(false);
+    } catch (err) {
+      setError(
+        err instanceof ApiError ? err.message : 'No se pudo recibir la compra',
+      );
+    } finally {
+      setRecibiendo(false);
+    }
+  }
+
+  async function handleCancelar() {
+    if (!id) {
+      return;
+    }
+
+    const mensaje =
+      estado === 'SOLICITADA'
+        ? '¿Cancelar esta compra solicitada? Se revertirá el crédito aplicado.'
+        : '¿Cancelar este borrador de compra?';
+
+    if (!window.confirm(mensaje)) {
+      return;
+    }
+
+    setCancelando(true);
+    setError(null);
+
+    try {
+      await comprasService.cancelar(id);
       navigate('/compras');
     } catch (err) {
       setError(
-        err instanceof ApiError ? err.message : 'No se pudo confirmar la compra',
+        err instanceof ApiError ? err.message : 'No se pudo cancelar la compra',
       );
     } finally {
-      setConfirming(false);
+      setCancelando(false);
     }
   }
 
@@ -416,56 +455,6 @@ export function CompraFormPage() {
         precioUnitario: producto ? String(producto.precioCompra) : '0',
       },
     ]);
-  }
-
-  function addLineaEnvase() {
-    const producto = productosEnvases[0];
-    if (!producto) {
-      return;
-    }
-
-    const key = crypto.randomUUID();
-    const max = getStockRestanteParaEnvase(key, producto.id);
-
-    setLineasEnvases((current) => [
-      ...current,
-      {
-        key,
-        productoId: producto.id,
-        cantidad: max > 0 ? '1' : '0',
-        precioUnitario: '0',
-      },
-    ]);
-  }
-
-  function removeLineaEnvase(key: string) {
-    setLineasEnvases((current) => current.filter((l) => l.key !== key));
-  }
-
-  function updateLineaEnvase(key: string, patch: Partial<LineaForm>) {
-    setLineasEnvases((current) =>
-      current.map((linea) => (linea.key === key ? { ...linea, ...patch } : linea)),
-    );
-  }
-
-  function onEnvaseChange(key: string, productoId: string) {
-    const max = getStockRestanteParaEnvase(key, productoId);
-
-    updateLineaEnvase(key, {
-      productoId,
-      cantidad: max > 0 ? '1' : '0',
-    });
-  }
-
-  function onCantidadEnvaseChange(
-    key: string,
-    productoId: string,
-    value: string,
-  ) {
-    const max = getStockRestanteParaEnvase(key, productoId);
-    updateLineaEnvase(key, {
-      cantidad: max > 0 ? clampCantidadEntera(value, max) : '0',
-    });
   }
 
   function removeLinea(key: string) {
@@ -494,11 +483,15 @@ export function CompraFormPage() {
     );
   }
 
+  const fechaRecepcionLabel = compraActual?.fechaRecepcion
+    ? formatFecha(compraActual.fechaRecepcion)
+    : null;
+
   return (
     <>
       <PageHeader
         title={isNew ? 'Nueva compra' : `Compra ${numero ?? ''}`}
-        description="Registrá la compra al proveedor y confirmá para impactar stock"
+        description="Borrador, solicitud a proveedor y recepción"
       >
         <Link to="/compras" className="btn btn-outline-secondary">
           Volver al listado
@@ -512,10 +505,17 @@ export function CompraFormPage() {
       ) : null}
 
       {!isNew ? (
-        <div className="mb-3">
-          <span className={`badge ${ESTADO_COMPRA_BADGE[estado as keyof typeof ESTADO_COMPRA_BADGE] ?? 'text-bg-secondary'}`}>
+        <div className="mb-3 d-flex flex-wrap gap-2">
+          <span
+            className={`badge ${ESTADO_COMPRA_BADGE[estado as keyof typeof ESTADO_COMPRA_BADGE] ?? 'text-bg-secondary'}`}
+          >
             {ESTADO_COMPRA_LABELS[estado as keyof typeof ESTADO_COMPRA_LABELS] ?? estado}
           </span>
+          {fechaRecepcionLabel ? (
+            <span className="badge text-bg-light text-dark border">
+              Recibida el {fechaRecepcionLabel}
+            </span>
+          ) : null}
         </div>
       ) : null}
 
@@ -530,7 +530,10 @@ export function CompraFormPage() {
                 id="proveedor"
                 className="form-select"
                 value={proveedorId}
-                onChange={(e) => setProveedorId(e.target.value)}
+                onChange={(e) => {
+                  setProveedorId(e.target.value);
+                  setUsarCredito(true);
+                }}
                 disabled={readonly}
                 required
               >
@@ -546,7 +549,7 @@ export function CompraFormPage() {
               </select>
             </div>
 
-            <div className="col-md-4">
+            <div className="col-md-2">
               <label htmlFor="ubicacion" className="form-label">
                 Ubicación destino
               </label>
@@ -566,7 +569,7 @@ export function CompraFormPage() {
               </select>
             </div>
 
-            <div className="col-md-4">
+            <div className="col-md-2">
               <label htmlFor="fecha" className="form-label">
                 Fecha
               </label>
@@ -581,7 +584,7 @@ export function CompraFormPage() {
               />
             </div>
 
-            <div className="col-md-4">
+            <div className="col-md-2">
               <label htmlFor="descuentoPorcentaje" className="form-label">
                 Descuento (%)
               </label>
@@ -601,7 +604,7 @@ export function CompraFormPage() {
               </div>
             </div>
 
-            <div className="col-md-4">
+            <div className="col-md-2">
               <label htmlFor="descuento" className="form-label">
                 Descuento ($)
               </label>
@@ -617,7 +620,7 @@ export function CompraFormPage() {
               />
             </div>
 
-            <div className="col-md-4">
+            <div className="col-md-12">
               <label htmlFor="observaciones" className="form-label">
                 Observaciones
               </label>
@@ -649,16 +652,20 @@ export function CompraFormPage() {
               <tr>
                 <th>Producto</th>
                 <th style={{ width: 120 }}>Cantidad</th>
-                <th style={{ width: 140 }}>Precio unit.</th>
+                <th style={{ width: 140 }}>Precio unit. s/IVA</th>
                 <th className="text-end" style={{ width: 120 }}>Subtotal</th>
                 {!readonly ? <th style={{ width: 60 }} /> : null}
               </tr>
             </thead>
             <tbody>
               {lineas.map((linea) => {
-                const precioUnitario = getPrecioMercaderia(linea);
-                const subtotalLinea =
-                  (Number(linea.cantidad) || 0) * precioUnitario;
+                const precioConIva = getPrecioMercaderia(linea);
+                const precioUnitario = getPrecioUnitarioMostrado(precioConIva);
+                const subtotalLinea = subtotalLineaNeto(
+                  Number(linea.cantidad) || 0,
+                  precioConIva,
+                  ivaPorcentaje,
+                );
 
                 return (
                   <tr key={linea.key}>
@@ -717,133 +724,131 @@ export function CompraFormPage() {
         </div>
       </div>
 
-      <div className="card border-0 shadow-sm mb-4 app-data-table-card">
-        <div className="card-header d-flex justify-content-between align-items-center">
-          <span className="fw-semibold">Envases entregados</span>
-          {!readonly && productosEnvases.length > 0 ? (
-            <button
-              type="button"
-              className="btn btn-sm btn-outline-primary"
-              onClick={addLineaEnvase}
-            >
-              <i className="bi bi-plus-lg me-1" />
-              Agregar envase
-            </button>
-          ) : null}
-        </div>
-        {lineasEnvases.length === 0 ? (
-          <div className="card-body text-muted small">
-            Opcional: registrá los envases vacíos que entregás a la bodega para
-            descontar del total de la compra.
+      {lineasEnvasesComprados.length > 0 ? (
+        <div className="card border-0 shadow-sm mb-4 app-data-table-card">
+          <div className="card-header">
+            <span className="fw-semibold">Envases comprados</span>
           </div>
-        ) : (
           <div className="table-responsive">
             <table className="table table-hover align-middle mb-0">
               <thead>
                 <tr>
                   <th>Envase</th>
                   <th style={{ width: 120 }}>Cantidad</th>
-                  <th className="text-end" style={{ width: 90 }}>Stock</th>
-                  <th style={{ width: 140 }}>Precio depósito</th>
-                  <th className="text-end" style={{ width: 120 }}>Crédito</th>
-                  {!readonly ? <th style={{ width: 60 }} /> : null}
+                  <th style={{ width: 140 }}>Precio compra s/IVA</th>
+                  <th className="text-end" style={{ width: 120 }}>Subtotal</th>
                 </tr>
               </thead>
               <tbody>
-                {lineasEnvases.map((linea) => {
-                  const precioUnitario = getPrecioEnvase(linea);
-                  const credito =
-                    (Number(linea.cantidad) || 0) * precioUnitario;
-                  const stockTotal = getStockProducto(linea.productoId);
-                  const stockRestante = getStockRestanteParaEnvase(
-                    linea.key,
-                    linea.productoId,
+                {lineasEnvasesComprados.map((linea) => {
+                  const precioUnitario = getPrecioUnitarioMostrado(linea.precioUnitario);
+                  const subtotalLinea = subtotalLineaNeto(
+                    linea.cantidad,
+                    linea.precioUnitario,
+                    ivaPorcentaje,
                   );
 
                   return (
-                    <tr key={linea.key}>
+                    <tr key={linea.productoId}>
                       <td>
-                        <select
-                          className="form-select form-select-sm"
-                          value={linea.productoId}
-                          onChange={(e) =>
-                            onEnvaseChange(linea.key, e.target.value)
-                          }
-                          disabled={readonly}
-                          required
-                        >
-                          {productosEnvases.map((producto) => (
-                            <option key={producto.id} value={producto.id}>
-                              {formatProductoOption(producto.codigo, producto)}
-                            </option>
-                          ))}
-                        </select>
+                        {formatProductoOption(linea.producto.codigo, linea.producto)}
                       </td>
-                      <td>
-                        <input
-                          type="number"
-                          min="1"
-                          max={stockRestante > 0 ? stockRestante : undefined}
-                          step="1"
-                          className="form-control form-control-sm"
-                          value={linea.cantidad}
-                          onChange={(e) =>
-                            onCantidadEnvaseChange(
-                              linea.key,
-                              linea.productoId,
-                              e.target.value,
-                            )
-                          }
-                          disabled={readonly || stockRestante <= 0}
-                          required
-                        />
-                      </td>
+                      <td>{linea.cantidad}</td>
                       <td className="text-end">
-                        <span
-                          className={
-                            stockTotal <= 0 ? 'text-danger fw-semibold' : undefined
-                          }
-                          title={
-                            stockRestante !== stockTotal
-                              ? `Disponible para esta línea: ${formatCantidad(stockRestante)}`
-                              : undefined
-                          }
-                        >
-                          {formatCantidad(stockTotal)}
-                        </span>
+                        {formatMoneda(precioUnitario)}
                       </td>
-                      <td className="text-end">{formatMoneda(precioUnitario)}</td>
-                      <td className="text-end text-success">
-                        −{formatMoneda(credito)}
-                      </td>
-                      {!readonly ? (
-                        <td>
-                          <button
-                            type="button"
-                            className="btn btn-sm btn-outline-danger"
-                            onClick={() => removeLineaEnvase(linea.key)}
-                            title="Quitar envase"
-                          >
-                            <i className="bi bi-trash" />
-                          </button>
-                        </td>
-                      ) : null}
+                      <td className="text-end">{formatMoneda(subtotalLinea)}</td>
                     </tr>
                   );
                 })}
               </tbody>
             </table>
           </div>
-        )}
+        </div>
+      ) : null}
+
+      <div className="card border-0 shadow-sm mb-4 app-data-table-card">
+        <div className="card-header d-flex justify-content-between align-items-center">
+          <span className="fw-semibold">Crédito del proveedor</span>
+          {!readonly ? (
+            <Link to="/notas-credito" className="btn btn-sm btn-outline-primary">
+              Ver notas de crédito
+            </Link>
+          ) : null}
+        </div>
+        <div className="card-body">
+          {!readonly ? (
+            <div className="form-check mb-3">
+              <input
+                id="usarCredito"
+                type="checkbox"
+                className="form-check-input"
+                checked={usarCredito}
+                onChange={(e) => setUsarCredito(e.target.checked)}
+                disabled={proveedorCredito <= 0}
+              />
+              <label htmlFor="usarCredito" className="form-check-label">
+                Utilizar crédito del proveedor en esta compra
+              </label>
+            </div>
+          ) : null}
+          <div className="d-flex flex-wrap justify-content-between gap-3">
+            <div>
+              <div className="text-muted small">Saldo disponible (s/IVA)</div>
+              <div className="fw-semibold">
+                {formatMoneda(proveedorCredito)}
+              </div>
+            </div>
+            <div className="text-end">
+              <div className="text-muted small">
+                Crédito aplicado en esta compra (s/IVA)
+              </div>
+              <div className="fw-semibold text-success">
+                {totales.creditoNotas > 0
+                  ? `−${formatMoneda(totales.creditoNotas)}`
+                  : formatMoneda(0)}
+              </div>
+            </div>
+          </div>
+          {!readonly &&
+          usarCredito &&
+          proveedorCredito > 0 &&
+          totales.creditoNotas === 0 ? (
+            <p className="text-muted small mb-0 mt-3">
+              El proveedor tiene crédito, pero esta compra no alcanza el monto
+              mínimo para aplicarlo.
+            </p>
+          ) : null}
+          {!readonly && proveedorCredito === 0 ? (
+            <p className="text-muted small mb-0 mt-3">
+              Este proveedor no tiene crédito disponible. Confirmá notas de
+              crédito en{' '}
+              <Link to="/notas-credito">Notas de crédito</Link> para sumar
+              saldo.
+            </p>
+          ) : null}
+        </div>
+      </div>
+
+      <div className="card border-0 shadow-sm mb-4">
         <div className="card-footer">
           <div className="d-flex flex-column align-items-end gap-1">
-            <div>Subtotal mercadería: {formatMoneda(totales.subtotalMercaderia)}</div>
-            {totales.creditoEnvases > 0 ? (
-              <div className="text-success">
-                Crédito por envases: −{formatMoneda(totales.creditoEnvases)}
+            <div>
+              Subtotal productos (s/IVA):{' '}
+              {formatMoneda(totales.subtotalProductos)}
+            </div>
+            {totales.subtotalEnvasesComprados > 0 ? (
+              <div>
+                Envases comprados (s/IVA):{' '}
+                {formatMoneda(totales.subtotalEnvasesComprados)}
               </div>
             ) : null}
-            <div>Subtotal: {formatMoneda(totales.subtotal)}</div>
+            {totales.creditoNotas > 0 ? (
+              <div className="text-success">
+                Crédito por notas (s/IVA): −{formatMoneda(totales.creditoNotas)}
+              </div>
+            ) : null}
+            <div>Subtotal (s/IVA): {formatMoneda(totales.subtotal)}</div>
             {totales.descuentoPorcentajeMonto > 0 ? (
               <div>
                 Descuento ({descuentoPorcentaje}%):{' '}
@@ -853,9 +858,13 @@ export function CompraFormPage() {
             {totales.descuentoMonto > 0 ? (
               <div>Descuento ($): {formatMoneda(totales.descuentoMonto)}</div>
             ) : null}
-            {totales.descuentoTotal > 0 ? (
-              <div>Descuento total: {formatMoneda(totales.descuentoTotal)}</div>
-            ) : null}
+            <div>
+              Subtotal neto (s/IVA):{' '}
+              {formatMoneda(totales.subtotalNetoConDescuentoMonto)}
+            </div>
+            <div>
+              IVA ({ivaPorcentaje}%): {formatMoneda(totales.montoIva)}
+            </div>
             <div className="fw-semibold fs-5">
               Total a pagar: {formatMoneda(totales.total)}
             </div>
@@ -863,13 +872,45 @@ export function CompraFormPage() {
         </div>
       </div>
 
+      {diferencias.length > 0 ? (
+        <div className="card border-0 shadow-sm mb-4 app-data-table-card">
+          <div className="card-header">
+            <span className="fw-semibold">Diferencias en la recepción</span>
+          </div>
+          <div className="table-responsive">
+            <table className="table table-hover align-middle mb-0">
+              <thead>
+                <tr>
+                  <th>Producto</th>
+                  <th style={{ width: 100 }}>Cantidad</th>
+                  <th style={{ width: 140 }}>Motivo</th>
+                  <th>Observaciones</th>
+                </tr>
+              </thead>
+              <tbody>
+                {diferencias.map((diferencia) => (
+                  <tr key={diferencia.id}>
+                    <td>
+                      {diferencia.productoCodigo} — {diferencia.productoNombre}
+                    </td>
+                    <td>{diferencia.cantidad}</td>
+                    <td>{MOTIVO_DIFERENCIA_LABELS[diferencia.motivo]}</td>
+                    <td>{diferencia.observaciones ?? '—'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      ) : null}
+
       {!readonly ? (
         <div className="d-flex flex-wrap gap-2 justify-content-between align-items-center">
           <button
             type="button"
             className="btn btn-outline-danger"
             onClick={() => void handleEliminar()}
-            disabled={saving || confirming || deleting}
+            disabled={saving || solicitando || deleting || cancelando}
           >
             {deleting ? 'Eliminando...' : 'Eliminar borrador'}
           </button>
@@ -878,22 +919,53 @@ export function CompraFormPage() {
               type="button"
               className="btn btn-outline-primary"
               onClick={() => void handleSave()}
-              disabled={saving || confirming || deleting}
+              disabled={saving || solicitando || deleting || cancelando}
             >
               {saving ? 'Guardando...' : 'Guardar borrador'}
             </button>
             {!isNew ? (
               <button
                 type="button"
-                className="btn btn-success"
-                onClick={() => void handleConfirmar()}
-                disabled={saving || confirming || deleting}
+                className="btn btn-warning"
+                onClick={() => void handleSolicitar()}
+                disabled={saving || solicitando || deleting || cancelando}
               >
-                {confirming ? 'Confirmando...' : 'Confirmar compra'}
+                {solicitando ? 'Solicitando...' : 'Solicitar pedido'}
               </button>
             ) : null}
           </div>
         </div>
+      ) : null}
+
+      {estado === 'SOLICITADA' && canEdit ? (
+        <div className="d-flex flex-wrap gap-2 justify-content-between align-items-center mt-3">
+          <button
+            type="button"
+            className="btn btn-outline-danger"
+            onClick={() => void handleCancelar()}
+            disabled={cancelando || recibiendo}
+          >
+            {cancelando ? 'Cancelando...' : 'Cancelar solicitud'}
+          </button>
+          <button
+            type="button"
+            className="btn btn-success"
+            onClick={() => setRecibirModalOpen(true)}
+            disabled={cancelando || recibiendo}
+          >
+            Marcar como recibida
+          </button>
+        </div>
+      ) : null}
+
+      {compraActual && recibirModalOpen ? (
+        <RecibirCompraModal
+          show={recibirModalOpen}
+          compra={compraActual}
+          submitting={recibiendo}
+          onClose={() => setRecibirModalOpen(false)}
+          onConfirm={(payload) => void handleRecibir(payload)}
+        />
       ) : null}
     </>
   );

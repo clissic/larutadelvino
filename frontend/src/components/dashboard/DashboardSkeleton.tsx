@@ -16,7 +16,7 @@ function SkeletonBlock({
 
 function PrimaryKpiSkeleton() {
   return (
-    <div className="col-12 col-md-4">
+    <div className="col-12 col-md-4 col-xl">
       <div className="dashboard-card dashboard-kpi-primary dashboard-kpi-primary--skeleton h-100">
         <div className="card-body p-4">
           <div className="d-flex justify-content-between gap-3 mb-4">
@@ -24,6 +24,7 @@ function PrimaryKpiSkeleton() {
             <SkeletonBlock className="rounded-circle" style={{ width: '2.75rem', height: '2.75rem' }} />
           </div>
           <SkeletonBlock className="rounded-2" style={{ width: '70%', height: '2.25rem' }} />
+          <SkeletonBlock className="rounded-2 mt-2" style={{ width: '50%', height: '0.875rem' }} />
         </div>
       </div>
     </div>
@@ -73,6 +74,13 @@ export function DashboardSkeleton() {
         <PrimaryKpiSkeleton />
         <PrimaryKpiSkeleton />
         <PrimaryKpiSkeleton />
+        <PrimaryKpiSkeleton />
+      </div>
+
+      <div className="row row-cols-2 row-cols-lg-3 row-cols-xl-5 g-3 mb-4">
+        {Array.from({ length: 5 }).map((_, index) => (
+          <SecondaryKpiSkeleton key={`purchase-${index}`} />
+        ))}
       </div>
 
       <div className="row row-cols-2 row-cols-lg-3 row-cols-xl-5 g-3 mb-4 mb-lg-5">
@@ -83,10 +91,19 @@ export function DashboardSkeleton() {
         <SecondaryKpiSkeleton />
       </div>
 
-      <div className="row g-3 g-lg-4">
+      <div className="row g-3 g-lg-4 mb-4">
         <div className="col-12">
           <ChartSkeleton />
         </div>
+        <div className="col-12 col-lg-7">
+          <ChartSkeleton />
+        </div>
+        <div className="col-12 col-lg-5">
+          <ChartSkeleton />
+        </div>
+      </div>
+
+      <div className="row g-3 g-lg-4">
         <div className="col-12 col-lg-7">
           <ChartSkeleton tall />
         </div>

@@ -91,7 +91,7 @@ export function MovimientosTable({ movimientos }: MovimientosTableProps) {
                 <td>{mov.ubicacionNombre}</td>
                 <td className="text-end">
                   <span
-                    className={`fw-semibold ${mov.cantidad < 0 ? 'text-danger' : 'text-success'}`}
+                    className={`stock-cantidad-value ${mov.cantidad < 0 ? 'text-danger' : 'text-success'}`}
                   >
                     {mov.cantidad > 0 ? '+' : ''}
                     {formatCantidad(mov.cantidad)}

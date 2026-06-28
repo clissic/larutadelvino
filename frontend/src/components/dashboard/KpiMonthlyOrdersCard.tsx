@@ -16,7 +16,7 @@ export function KpiMonthlyOrdersCard({
   return (
     <>
       <KpiSecondaryCard
-        label="Pedidos del mes"
+        label="Ventas del mes"
         value={formatCantidad(monthlyOrders.count)}
         icon="bi-cart-check"
         variant="info"

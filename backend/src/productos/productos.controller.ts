@@ -8,8 +8,8 @@ import {
   Patch,
   Post,
 } from '@nestjs/common';
-import { RolUsuario } from '../generated/prisma/client';
 import { Roles } from '../auth/decorators/auth.decorators';
+import { ROLES_WRITE_CATALOGO } from '../auth/permissions';
 import { CreateProductoDto } from './dto/create-producto.dto';
 import { UpdateProductoDto } from './dto/update-producto.dto';
 import { ProductosService } from './productos.service';
@@ -28,13 +28,13 @@ export class ProductosController {
     return this.productosService.findOne(id);
   }
 
-  @Roles(RolUsuario.ADMIN, RolUsuario.DEPOSITO)
+  @Roles(...ROLES_WRITE_CATALOGO)
   @Post()
   create(@Body() dto: CreateProductoDto) {
     return this.productosService.create(dto);
   }
 
-  @Roles(RolUsuario.ADMIN, RolUsuario.DEPOSITO)
+  @Roles(...ROLES_WRITE_CATALOGO)
   @Patch(':id')
   update(
     @Param('id', ParseUUIDPipe) id: string,
@@ -43,7 +43,7 @@ export class ProductosController {
     return this.productosService.update(id, dto);
   }
 
-  @Roles(RolUsuario.ADMIN, RolUsuario.DEPOSITO)
+  @Roles(...ROLES_WRITE_CATALOGO)
   @Delete(':id')
   remove(@Param('id', ParseUUIDPipe) id: string) {
     return this.productosService.remove(id);

@@ -3,6 +3,7 @@ import { ClienteFormModal } from '../components/clientes/ClienteFormModal';
 import { ClientesTable } from '../components/clientes/ClientesTable';
 import { PageHeader } from '../components/ui/PagePlaceholder';
 import { useAuth } from '../context/AuthContext';
+import { canWriteCatalogo } from '../lib/permissions';
 import { ApiError } from '../services/api';
 import {
   clientesService,
@@ -12,7 +13,7 @@ import {
 
 export function ClientesPage() {
   const { user } = useAuth();
-  const canEdit = user?.rol === 'ADMIN' || user?.rol === 'VENDEDOR';
+  const canEdit = canWriteCatalogo(user?.rol);
 
   const [clientes, setClientes] = useState<Cliente[]>([]);
   const [loading, setLoading] = useState(true);

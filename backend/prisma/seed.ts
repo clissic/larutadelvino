@@ -103,29 +103,52 @@ async function seedUbicaciones(): Promise<void> {
 }
 
 async function seedAdmin(): Promise<void> {
-  const email = process.env.SEED_ADMIN_EMAIL ?? 'admin@larutadelvino.com';
-  const passwordPlano =
-    process.env.SEED_ADMIN_PASSWORD ?? 'Admin123!';
-  const nombre = process.env.SEED_ADMIN_NOMBRE ?? 'Administrador';
+  const email = process.env.SEED_ADMIN_EMAIL?.trim();
+  const passwordPlano = process.env.SEED_ADMIN_PASSWORD;
+
+  if (!email || !passwordPlano) {
+    console.log(
+      '  · Usuario administrador omitido (configurar SEED_ADMIN_EMAIL y SEED_ADMIN_PASSWORD en .env)',
+    );
+    return;
+  }
+
+  const nombre = process.env.SEED_ADMIN_NOMBRE?.trim() || 'Admin';
+  const apellido = process.env.SEED_ADMIN_APELLIDO?.trim() || 'Sistema';
+  const telefono = process.env.SEED_ADMIN_TELEFONO?.trim() || null;
 
   const passwordHash = await bcrypt.hash(passwordPlano, 10);
 
-  await prisma.usuario.upsert({
+  const existente = await prisma.usuario.findUnique({
     where: { email },
-    update: {
-      nombre,
-      rol: RolUsuario.ADMIN,
-      activo: true,
-      deletedAt: null,
-    },
-    create: {
-      email,
-      password: passwordHash,
-      nombre,
-      rol: RolUsuario.ADMIN,
-      activo: true,
-    },
+    select: { id: true },
   });
+
+  if (existente) {
+    await prisma.usuario.update({
+      where: { email },
+      data: {
+        nombre,
+        apellido,
+        telefono,
+        rol: RolUsuario.ADMIN,
+        activo: true,
+        deletedAt: null,
+      },
+    });
+  } else {
+    await prisma.usuario.create({
+      data: {
+        email,
+        password: passwordHash,
+        nombre,
+        apellido,
+        telefono,
+        rol: RolUsuario.ADMIN,
+        activo: true,
+      },
+    });
+  }
 
   console.log(`  ✓ Usuario administrador: ${email}`);
 }

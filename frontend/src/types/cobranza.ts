@@ -55,6 +55,7 @@ export interface Cobranza {
   clienteCodigo: string;
   clienteNombre: string;
   fecha: string;
+  fechaCobroCheque: string | null;
   montoTotal: number;
   medioPago: MedioPago;
   observaciones: string | null;
@@ -73,6 +74,7 @@ export interface CobranzaPayload {
   fecha: string;
   montoTotal: number;
   medioPago: MedioPago;
+  fechaCobroCheque?: string;
   observaciones?: string;
   aplicaciones: CobranzaAplicacionPayload[];
 }

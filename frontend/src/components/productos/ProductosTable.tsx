@@ -11,6 +11,7 @@ const PAGE_SIZE = 10;
 interface ProductosTableProps {
   productos: Producto[];
   canEdit: boolean;
+  emptyMessage?: string;
   onEdit: (producto: Producto) => void;
   onDelete: (producto: Producto) => void;
 }
@@ -18,12 +19,17 @@ interface ProductosTableProps {
 export function ProductosTable({
   productos,
   canEdit,
+  emptyMessage = 'No hay productos cargados.',
   onEdit,
   onDelete,
 }: ProductosTableProps) {
   const [currentPage, setCurrentPage] = useState(1);
 
   const totalPages = Math.max(1, Math.ceil(productos.length / PAGE_SIZE));
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [productos]);
 
   useEffect(() => {
     setCurrentPage((page) => Math.min(page, totalPages));
@@ -43,7 +49,7 @@ export function ProductosTable({
       <div className="card border-0 shadow-sm app-data-table-card">
         <div className="card-body text-center text-muted py-5">
           <i className="bi bi-box-seam fs-1 d-block mb-2" />
-          No hay productos cargados.
+          {emptyMessage}
         </div>
       </div>
     );
@@ -63,7 +69,7 @@ export function ProductosTable({
               <th>Presentación</th>
               <th>Embalaje</th>
               <th className="text-end">Compra (IVA inc.)</th>
-              <th className="text-end">P. venta</th>
+              <th className="text-end">Venta (IVA inc.)</th>
               <th>Estado</th>
               {canEdit ? <th className="text-end">Acciones</th> : null}
             </tr>

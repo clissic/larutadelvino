@@ -4,6 +4,7 @@ import { MovimientosTable } from '../components/stock/MovimientosTable';
 import { StockActualTable } from '../components/stock/StockActualTable';
 import { PageHeader } from '../components/ui/PagePlaceholder';
 import { useAuth } from '../context/AuthContext';
+import { canWriteCatalogo } from '../lib/permissions';
 import { ApiError } from '../services/api';
 import { productosService, type Producto } from '../services/productos.service';
 import { stockService } from '../services/stock.service';
@@ -20,7 +21,7 @@ import { formatProductoOption } from '../types/producto';
 
 export function StockPage() {
   const { user } = useAuth();
-  const canEdit = user?.rol === 'ADMIN' || user?.rol === 'DEPOSITO';
+  const canEdit = canWriteCatalogo(user?.rol);
 
   const [stockActual, setStockActual] = useState<StockActualItem[]>([]);
   const [movimientos, setMovimientos] = useState<MovimientoStockItem[]>([]);

@@ -1,5 +1,7 @@
 import { NavLink } from 'react-router-dom';
 import { NAV_ITEMS } from '../../config/navigation';
+import { useAuth } from '../../context/AuthContext';
+import { canManageUsuarios } from '../../lib/permissions';
 import { SIDEBAR_OFFCANVAS_ID } from './TopNavbar';
 
 interface SidebarProps {
@@ -16,19 +18,24 @@ function closeMobileSidebar() {
 }
 
 export function Sidebar({ className = '', dismissOffcanvas = false }: SidebarProps) {
+  const { user } = useAuth();
+  const navItems = NAV_ITEMS.filter(
+    (item) => !item.adminOnly || canManageUsuarios(user?.rol),
+  );
+
   return (
     <aside className={`app-sidebar ${className}`.trim()}>
       <div className="app-sidebar-brand">
         <i className="bi bi-signpost-2 text-danger" aria-hidden="true" />
         <div>
-          <span className="app-sidebar-title">La Ruta del Vino</span>
+          <span className="app-sidebar-title">Gestión comercial</span>
           <small className="app-sidebar-subtitle">Distribuidora</small>
         </div>
       </div>
 
       <nav className="app-sidebar-nav" aria-label="Menú principal">
         <ul className="nav nav-pills flex-column gap-1">
-          {NAV_ITEMS.map((item) => (
+          {navItems.map((item) => (
             <li key={item.path} className="nav-item">
               <NavLink
                 to={item.path}

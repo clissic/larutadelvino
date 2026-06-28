@@ -1,5 +1,6 @@
 import type { StockValueKpi } from '../../types/dashboard';
 import { formatCantidad, formatMoneda } from '../../types/dashboard';
+import { indicadorLabel } from '../../utils/indicador-iva';
 import { labelPresentacion } from '../../types/producto';
 
 interface StockValueModalProps {
@@ -25,7 +26,7 @@ export function StockValueModal({
         <div className="modal-dialog modal-lg modal-dialog-scrollable">
           <div className="modal-content">
             <div className="modal-header">
-              <h5 className="modal-title">Valor de stock</h5>
+              <h5 className="modal-title">{indicadorLabel('Valor de stock', 'sin')}</h5>
               <button
                 type="button"
                 className="btn-close"
@@ -96,8 +97,13 @@ export function StockValueModal({
                             <th>Producto</th>
                             <th>Presentación</th>
                             <th className="text-end">Stock</th>
-                            <th className="text-end">Costo prom.</th>
-                            <th className="text-end">Valor</th>
+                            <th className="text-end">
+                              {indicadorLabel('Costo prom.', 'sin')}
+                            </th>
+                            <th className="text-end">
+                              {indicadorLabel('Valor', 'sin')}
+                            </th>
+
                           </tr>
                         </thead>
                         <tbody>

@@ -7,7 +7,7 @@ import type {
   UbicacionOption,
 } from '../types/stock';
 
-function buildQuery(filters: StockFilters = {}): string {
+function buildBaseQuery(filters: StockFilters = {}): URLSearchParams {
   const params = new URLSearchParams();
 
   if (filters.productoId) {
@@ -18,22 +18,30 @@ function buildQuery(filters: StockFilters = {}): string {
     params.set('ubicacionId', filters.ubicacionId);
   }
 
-  if (filters.tipo) {
-    params.set('tipo', filters.tipo);
-  }
+  return params;
+}
 
+function toQueryString(params: URLSearchParams): string {
   const query = params.toString();
   return query ? `?${query}` : '';
 }
 
 export const stockService = {
   getStockActual(filters?: StockFilters): Promise<StockActualItem[]> {
-    return api.get<StockActualItem[]>(`/stock${buildQuery(filters)}`);
+    return api.get<StockActualItem[]>(
+      `/stock${toQueryString(buildBaseQuery(filters))}`,
+    );
   },
 
   listMovimientos(filters?: StockFilters): Promise<MovimientoStockItem[]> {
+    const params = buildBaseQuery(filters);
+
+    if (filters?.tipo) {
+      params.set('tipo', filters.tipo);
+    }
+
     return api.get<MovimientoStockItem[]>(
-      `/stock/movimientos${buildQuery(filters)}`,
+      `/stock/movimientos${toQueryString(params)}`,
     );
   },
 

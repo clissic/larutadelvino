@@ -8,10 +8,10 @@ import {
   Patch,
   Post,
 } from '@nestjs/common';
-import { RolUsuario } from '../generated/prisma/client';
 import { Roles } from '../auth/decorators/auth.decorators';
+import { ROLES_WRITE_CATALOGO } from '../auth/permissions';
 import { ComprasService } from './compras.service';
-import { CreateCompraDto, UpdateCompraDto } from './dto/compra.dto';
+import { CreateCompraDto, RecibirCompraDto, UpdateCompraDto } from './dto/compra.dto';
 
 @Controller('compras')
 export class ComprasController {
@@ -37,13 +37,13 @@ export class ComprasController {
     return this.comprasService.findOne(id);
   }
 
-  @Roles(RolUsuario.ADMIN, RolUsuario.DEPOSITO)
+  @Roles(...ROLES_WRITE_CATALOGO)
   @Post()
   create(@Body() dto: CreateCompraDto) {
     return this.comprasService.create(dto);
   }
 
-  @Roles(RolUsuario.ADMIN, RolUsuario.DEPOSITO)
+  @Roles(...ROLES_WRITE_CATALOGO)
   @Patch(':id')
   update(
     @Param('id', ParseUUIDPipe) id: string,
@@ -52,19 +52,34 @@ export class ComprasController {
     return this.comprasService.update(id, dto);
   }
 
-  @Roles(RolUsuario.ADMIN, RolUsuario.DEPOSITO)
+  @Roles(...ROLES_WRITE_CATALOGO)
   @Delete(':id')
   remove(@Param('id', ParseUUIDPipe) id: string) {
     return this.comprasService.remove(id);
   }
 
-  @Roles(RolUsuario.ADMIN, RolUsuario.DEPOSITO)
+  @Roles(...ROLES_WRITE_CATALOGO)
+  @Post(':id/solicitar')
+  solicitar(@Param('id', ParseUUIDPipe) id: string) {
+    return this.comprasService.solicitar(id);
+  }
+
+  @Roles(...ROLES_WRITE_CATALOGO)
+  @Post(':id/recibir')
+  recibir(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: RecibirCompraDto,
+  ) {
+    return this.comprasService.recibir(id, dto);
+  }
+
+  @Roles(...ROLES_WRITE_CATALOGO)
   @Post(':id/confirmar')
   confirmar(@Param('id', ParseUUIDPipe) id: string) {
     return this.comprasService.confirmar(id);
   }
 
-  @Roles(RolUsuario.ADMIN, RolUsuario.DEPOSITO)
+  @Roles(...ROLES_WRITE_CATALOGO)
   @Post(':id/cancelar')
   cancelar(@Param('id', ParseUUIDPipe) id: string) {
     return this.comprasService.cancelar(id);

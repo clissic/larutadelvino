@@ -27,18 +27,30 @@ export function validateDetallesCompra(
       );
     }
 
-    if (tipoLinea === TipoLineaDetalle.ENVASE_ENTREGADO) {
+    if (tipoLinea === TipoLineaDetalle.ENVASE_VENDIDO) {
+      throw new BadRequestException(
+        'Las compras no admiten líneas de envases vendidos',
+      );
+    }
+
+    if (tipoLinea === TipoLineaDetalle.ENVASE_COMPRADO) {
       if (!isCategoriaBotellas(producto.categoriaNombre)) {
         throw new BadRequestException(
-          'Solo productos de categoría Botellas pueden registrarse como envases entregados',
+          'Solo productos de categoría Botellas pueden registrarse como envases comprados',
         );
       }
       continue;
     }
 
+    if (tipoLinea === TipoLineaDetalle.ENVASE_ENTREGADO) {
+      throw new BadRequestException(
+        'Las devoluciones de envases se registran mediante notas de crédito',
+      );
+    }
+
     if (isCategoriaBotellas(producto.categoriaNombre)) {
       throw new BadRequestException(
-        'Los productos de categoría Botellas deben registrarse en el bloque de envases entregados',
+        'Los productos de categoría Botellas deben registrarse en envases comprados',
       );
     }
   }
@@ -64,6 +76,21 @@ export function validateDetallesVenta(
       );
     }
 
+    if (tipoLinea === TipoLineaDetalle.ENVASE_COMPRADO) {
+      throw new BadRequestException(
+        'Las ventas no admiten líneas de envases comprados',
+      );
+    }
+
+    if (tipoLinea === TipoLineaDetalle.ENVASE_VENDIDO) {
+      if (!isCategoriaBotellas(producto.categoriaNombre)) {
+        throw new BadRequestException(
+          'Solo productos de categoría Botellas pueden registrarse como envases vendidos',
+        );
+      }
+      continue;
+    }
+
     if (tipoLinea === TipoLineaDetalle.ENVASE_RECIBIDO) {
       if (!isCategoriaBotellas(producto.categoriaNombre)) {
         throw new BadRequestException(
@@ -75,7 +102,7 @@ export function validateDetallesVenta(
 
     if (isCategoriaBotellas(producto.categoriaNombre)) {
       throw new BadRequestException(
-        'Los productos de categoría Botellas deben registrarse en el bloque de envases recibidos',
+        'Los productos de categoría Botellas deben registrarse en envases vendidos o envases recibidos',
       );
     }
   }

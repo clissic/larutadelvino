@@ -1,5 +1,4 @@
 import {
-  ConflictException,
   Injectable,
   UnauthorizedException,
 } from '@nestjs/common';
@@ -7,13 +6,11 @@ import { JwtService } from '@nestjs/jwt';
 import * as bcrypt from 'bcrypt';
 import { RolUsuario } from '../generated/prisma/client';
 import { UsersService } from '../users/users.service';
-import { LoginDto, RegisterDto } from './dto/auth.dto';
+import { LoginDto } from './dto/auth.dto';
 import { AuthUser, JwtPayload } from './interfaces/jwt-payload.interface';
 
 @Injectable()
 export class AuthService {
-  private readonly saltRounds = 10;
-
   constructor(
     private readonly usersService: UsersService,
     private readonly jwtService: JwtService,
@@ -35,25 +32,6 @@ export class AuthService {
     return this.buildAuthResponse(user);
   }
 
-  async register(dto: RegisterDto) {
-    const existing = await this.usersService.findByEmail(dto.email);
-
-    if (existing) {
-      throw new ConflictException('El email ya está registrado');
-    }
-
-    const passwordHash = await bcrypt.hash(dto.password, this.saltRounds);
-
-    const user = await this.usersService.create({
-      email: dto.email,
-      password: passwordHash,
-      nombre: dto.nombre,
-      rol: dto.rol,
-    });
-
-    return this.buildAuthResponse(user);
-  }
-
   async getProfile(userId: string): Promise<AuthUser> {
     const user = await this.usersService.findById(userId);
 
@@ -61,18 +39,15 @@ export class AuthService {
       throw new UnauthorizedException('Usuario no encontrado');
     }
 
-    return {
-      id: user.id,
-      email: user.email,
-      nombre: user.nombre,
-      rol: user.rol,
-    };
+    return this.mapAuthUser(user);
   }
 
   private buildAuthResponse(user: {
     id: string;
     email: string;
     nombre: string;
+    apellido: string;
+    telefono: string | null;
     rol: RolUsuario;
   }) {
     const payload: JwtPayload = {
@@ -83,12 +58,26 @@ export class AuthService {
 
     return {
       accessToken: this.jwtService.sign(payload),
-      user: {
-        id: user.id,
-        email: user.email,
-        nombre: user.nombre,
-        rol: user.rol,
-      },
+      user: this.mapAuthUser(user),
+    };
+  }
+
+  private mapAuthUser(user: {
+    id: string;
+    email: string;
+    nombre: string;
+    apellido: string;
+    telefono: string | null;
+    rol: RolUsuario;
+  }): AuthUser {
+    return {
+      id: user.id,
+      email: user.email,
+      nombre: user.nombre,
+      apellido: user.apellido,
+      telefono: user.telefono,
+      nombreCompleto: `${user.nombre} ${user.apellido}`.trim(),
+      rol: user.rol,
     };
   }
 }

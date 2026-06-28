@@ -1,6 +1,8 @@
 import type { MonthlyOrdersKpi } from '../../types/dashboard';
 import { formatCantidad, formatMoneda } from '../../types/dashboard';
+import { indicadorLabel } from '../../utils/indicador-iva';
 import { formatFecha } from '../../types/venta';
+
 
 interface MonthlyOrdersModalProps {
   show: boolean;
@@ -25,7 +27,7 @@ export function MonthlyOrdersModal({
         <div className="modal-dialog modal-lg modal-dialog-scrollable">
           <div className="modal-content">
             <div className="modal-header">
-              <h5 className="modal-title">Pedidos del mes</h5>
+              <h5 className="modal-title">Ventas del mes</h5>
               <button
                 type="button"
                 className="btn-close"
@@ -49,7 +51,8 @@ export function MonthlyOrdersModal({
                             <th>Fecha</th>
                             <th>Cliente</th>
                             <th>Ubicación</th>
-                            <th className="text-end">Monto</th>
+                            <th className="text-end">{indicadorLabel('Monto', 'con')}</th>
+
                           </tr>
                         </thead>
                         <tbody>

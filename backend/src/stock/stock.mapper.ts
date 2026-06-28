@@ -77,6 +77,7 @@ export function labelTipoMovimiento(tipo: TipoMovimientoStock): string {
     [TipoMovimientoStock.VENTA]: 'Venta',
     [TipoMovimientoStock.AJUSTE]: 'Ajuste',
     [TipoMovimientoStock.INVENTARIO]: 'Inventario',
+    [TipoMovimientoStock.NOTA_CREDITO_PROVEEDOR]: 'Nota de crédito',
   };
 
   return labels[tipo];

@@ -52,9 +52,17 @@ enum UnidadBase {
 
 enum EstadoCompra {
   BORRADOR
+  SOLICITADA
   CONFIRMADA
   RECIBIDA
   CANCELADA
+}
+
+enum MotivoCompraDiferencia {
+  FALTANTE
+  ROTURA
+  SOBRANTE
+  OTRO
 }
 
 enum EstadoVenta {
@@ -93,6 +101,7 @@ enum TipoMovimientoStock {
   VENTA
   AJUSTE
   INVENTARIO
+  NOTA_CREDITO_PROVEEDOR
 }
 
 enum ReferenciaDocumento {
@@ -128,14 +137,29 @@ enum ReferenciaCuentaCorriente {
 
 enum RolUsuario {
   ADMIN
-  VENDEDOR
-  DEPOSITO
+  USER
+  GUEST
 }
 
 enum TipoLineaDetalle {
   MERCADERIA
+  ENVASE_COMPRADO
+  ENVASE_VENDIDO
   ENVASE_ENTREGADO
   ENVASE_RECIBIDO
+}
+
+enum TipoNotaCreditoProveedor {
+  ENVASES
+  METAS
+  MAILING
+}
+
+enum EstadoNotaCreditoProveedor {
+  BORRADOR
+  CONFIRMADA
+  APLICADA
+  CANCELADA
 }
 
 // ─── Catálogo ────────────────────────────────────────────────────────────────
@@ -180,8 +204,10 @@ model Producto {
   presentaciones       Presentacion[]
   movimientosStock     MovimientoStock[]
   compraDetalles       CompraDetalle[]
+  compraDiferencias    CompraDiferencia[]
   ventaDetalles        VentaDetalle[]
   transferenciaDetalles TransferenciaDetalle[]
+  notaCreditoDetalles  NotaCreditoProveedorDetalle[]
 
   @@index([categoriaId])
   @@index([proveedorId])
@@ -224,6 +250,7 @@ model Ubicacion {
   movimientosStock      MovimientoStock[]
   comprasDestino        Compra[]
   ventasOrigen          Venta[]
+  notasCreditoProveedor NotaCreditoProveedor[]
   transferenciasOrigen  Transferencia[] @relation("TransferenciaOrigen")
   transferenciasDestino Transferencia[] @relation("TransferenciaDestino")
 
@@ -324,6 +351,7 @@ model Proveedor {
   documento             String?
   direccion             String?
   saldoCuentaCorriente  Decimal       @default(0) @db.Decimal(12, 2)
+  credito               Decimal       @default(0) @db.Decimal(12, 2)
   activo                Boolean       @default(true)
   observaciones         String?
   createdAt             DateTime      @default(now())
@@ -334,6 +362,7 @@ model Proveedor {
   pagos                      PagoProveedor[]
   movimientosCuentaCorriente MovimientoCuentaCorriente[]
   productos                  Producto[]
+  notasCredito               NotaCreditoProveedor[]
 
   @@index([deletedAt])
   @@index([razonSocial])
@@ -352,6 +381,7 @@ model Compra {
   subtotal            Decimal      @default(0) @db.Decimal(12, 2)
   descuento           Decimal      @default(0) @db.Decimal(12, 2)
   descuentoPorcentaje Decimal      @default(0) @db.Decimal(5, 2)
+  creditoAplicado     Decimal      @default(0) @db.Decimal(12, 2)
   total               Decimal      @default(0) @db.Decimal(12, 2)
   estadoPago          EstadoPago   @default(PENDIENTE)
   observaciones       String?
@@ -361,7 +391,9 @@ model Compra {
   proveedor        Proveedor                 @relation(fields: [proveedorId], references: [id])
   ubicacionDestino Ubicacion                 @relation(fields: [ubicacionDestinoId], references: [id])
   detalles         CompraDetalle[]
+  diferencias      CompraDiferencia[]
   pagosAplicados   PagoProveedorAplicacion[]
+  notasCreditoAplicadas NotaCreditoProveedor[]
 
   @@index([proveedorId])
   @@index([fecha])
@@ -385,22 +417,39 @@ model CompraDetalle {
   @@index([compraId])
 }
 
-model PagoProveedor {
-  id           String    @id @default(uuid()) @db.Uuid
-  numeroRecibo String    @unique
-  proveedorId  String    @db.Uuid
-  fecha        DateTime  @db.Date
-  monto        Decimal   @db.Decimal(12, 2)
-  medioPago    MedioPago
+model CompraDiferencia {
+  id         String                 @id @default(uuid()) @db.Uuid
+  compraId   String                 @db.Uuid
+  productoId String                 @db.Uuid
+  cantidad   Decimal                @db.Decimal(12, 4)
+  motivo     MotivoCompraDiferencia
   observaciones String?
-  createdAt    DateTime  @default(now())
-  updatedAt    DateTime  @updatedAt
+  createdAt  DateTime               @default(now())
 
-  proveedor  Proveedor                 @relation(fields: [proveedorId], references: [id])
+  compra   Compra   @relation(fields: [compraId], references: [id], onDelete: Cascade)
+  producto Producto @relation(fields: [productoId], references: [id])
+
+  @@index([compraId])
+}
+
+model PagoProveedor {
+  id               String    @id @default(uuid()) @db.Uuid
+  numeroRecibo     String    @unique
+  proveedorId      String    @db.Uuid
+  fecha            DateTime  @db.Date
+  monto            Decimal   @db.Decimal(12, 2)
+  medioPago        MedioPago
+  fechaCobroCheque DateTime? @db.Date
+  observaciones    String?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  proveedor    Proveedor                 @relation(fields: [proveedorId], references: [id])
   aplicaciones PagoProveedorAplicacion[]
 
   @@index([proveedorId])
   @@index([fecha])
+  @@index([fechaCobroCheque])
 }
 
 model PagoProveedorAplicacion {
@@ -416,6 +465,53 @@ model PagoProveedorAplicacion {
 
   @@unique([pagoProveedorId, compraId])
   @@index([compraId])
+}
+
+// ─── Notas de crédito proveedor ──────────────────────────────────────────────
+
+model NotaCreditoProveedor {
+  id            String                     @id @default(uuid()) @db.Uuid
+  numero        String                     @unique
+  numeroBodega  String?
+  proveedorId   String                     @db.Uuid
+  tipo          TipoNotaCreditoProveedor
+  fecha         DateTime                   @db.Date
+  ubicacionId   String?                    @db.Uuid
+  estado        EstadoNotaCreditoProveedor @default(BORRADOR)
+  subtotal      Decimal                    @default(0) @db.Decimal(12, 2)
+  total         Decimal                    @default(0) @db.Decimal(12, 2)
+  compraId      String?                    @db.Uuid
+  observaciones String?
+  createdAt     DateTime                   @default(now())
+  updatedAt     DateTime                   @updatedAt
+
+  proveedor Proveedor                     @relation(fields: [proveedorId], references: [id])
+  ubicacion Ubicacion?                    @relation(fields: [ubicacionId], references: [id])
+  compra    Compra?                       @relation(fields: [compraId], references: [id])
+  detalles  NotaCreditoProveedorDetalle[]
+
+  @@index([proveedorId])
+  @@index([tipo])
+  @@index([estado])
+  @@index([fecha])
+  @@index([compraId])
+}
+
+model NotaCreditoProveedorDetalle {
+  id             String  @id @default(uuid()) @db.Uuid
+  notaCreditoId  String  @db.Uuid
+  productoId     String? @db.Uuid
+  cantidad       Decimal @db.Decimal(12, 4)
+  precioUnitario Decimal @db.Decimal(12, 2)
+  subtotal       Decimal @db.Decimal(12, 2)
+  concepto       String?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  notaCredito NotaCreditoProveedor @relation(fields: [notaCreditoId], references: [id], onDelete: Cascade)
+  producto    Producto?            @relation(fields: [productoId], references: [id])
+
+  @@index([notaCreditoId])
 }
 
 // ─── Ventas ──────────────────────────────────────────────────────────────────
@@ -470,21 +566,23 @@ model VentaDetalle {
 // ─── Cobranzas ───────────────────────────────────────────────────────────────
 
 model Cobranza {
-  id           String    @id @default(uuid()) @db.Uuid
-  numeroRecibo String    @unique
-  clienteId    String    @db.Uuid
-  fecha        DateTime  @db.Date
-  montoTotal   Decimal   @db.Decimal(12, 2)
-  medioPago    MedioPago
-  observaciones String?
-  createdAt    DateTime  @default(now())
-  updatedAt    DateTime  @updatedAt
+  id               String    @id @default(uuid()) @db.Uuid
+  numeroRecibo     String    @unique
+  clienteId        String    @db.Uuid
+  fecha            DateTime  @db.Date
+  fechaCobroCheque DateTime? @db.Date
+  montoTotal       Decimal   @db.Decimal(12, 2)
+  medioPago        MedioPago
+  observaciones    String?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
 
   cliente      Cliente              @relation(fields: [clienteId], references: [id])
   aplicaciones CobranzaAplicacion[]
 
   @@index([clienteId])
   @@index([fecha])
+  @@index([fechaCobroCheque])
 }
 
 model CobranzaAplicacion {
@@ -542,6 +640,36 @@ model ResumenMensual {
   @@index([anio, mes])
 }
 
+// ─── Caja — reparto de ganancias ─────────────────────────────────────────────
+
+enum RepartoDestino {
+  EMPRESA
+  VENDEDOR
+  PROPIETARIO
+}
+
+enum RepartoModoLinea {
+  PORCENTAJE
+  MONTO_FIJO
+}
+
+model RepartoGananciaLinea {
+  id            String           @id @default(uuid()) @db.Uuid
+  anio          Int
+  semana        Int
+  destino       RepartoDestino
+  modo          RepartoModoLinea
+  valor         Decimal          @db.Decimal(12, 2)
+  monto         Decimal          @db.Decimal(12, 2)
+  observaciones String?
+  createdById   String?          @db.Uuid
+  createdBy     Usuario?         @relation(fields: [createdById], references: [id])
+  createdAt     DateTime         @default(now())
+
+  @@index([anio, semana])
+  @@index([anio, semana, destino])
+}
+
 // ─── Usuarios ────────────────────────────────────────────────────────────────
 
 model Usuario {
@@ -549,11 +677,15 @@ model Usuario {
   email     String     @unique
   password  String
   nombre    String
-  rol       RolUsuario @default(VENDEDOR)
+  apellido  String
+  telefono  String?
+  rol       RolUsuario @default(USER)
   activo    Boolean    @default(true)
   createdAt DateTime   @default(now())
   updatedAt DateTime   @updatedAt
   deletedAt DateTime?
+
+  repartoLineas RepartoGananciaLinea[]
 
   @@index([deletedAt])
 }

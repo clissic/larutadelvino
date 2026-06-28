@@ -15,6 +15,7 @@ export function KpiStockValueCard({ stockValue }: KpiStockValueCardProps) {
     <>
       <KpiSecondaryCard
         label="Valor stock"
+        ivaBase="sin"
         value={formatMoneda(stockValue.total)}
         icon="bi-boxes"
         onClick={() => setModalOpen(true)}

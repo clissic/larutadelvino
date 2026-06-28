@@ -4,11 +4,13 @@ import {
   IsArray,
   IsDateString,
   IsEnum,
+  IsNotEmpty,
   IsNumber,
   IsOptional,
   IsString,
   IsUUID,
   Min,
+  ValidateIf,
   ValidateNested,
 } from 'class-validator';
 import { MedioPago } from '../../generated/prisma/client';
@@ -37,6 +39,11 @@ export class CreateCobranzaDto {
 
   @IsEnum(MedioPago)
   medioPago: MedioPago;
+
+  @ValidateIf((dto: CreateCobranzaDto) => dto.medioPago === MedioPago.CHEQUE)
+  @IsNotEmpty({ message: 'La fecha de cobro del cheque es obligatoria' })
+  @IsDateString()
+  fechaCobroCheque?: string;
 
   @IsString()
   @IsOptional()

@@ -1,20 +1,25 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { DashboardContent } from '../components/dashboard/DashboardContent';
 import { DashboardErrorAlert } from '../components/dashboard/DashboardErrorAlert';
 import { DashboardSkeleton } from '../components/dashboard/DashboardSkeleton';
 import { ApiError } from '../services/api';
 import { dashboardService } from '../services/dashboard.service';
-import type { DashboardData } from '../types/dashboard';
-import { formatMesAnio } from '../types/dashboard';
+import type { DashboardData, DashboardPeriod } from '../types/dashboard';
+import {
+  fromMonthInputValue,
+  toMonthInputValue,
+} from '../types/dashboard';
+
+function getCurrentPeriod(): DashboardPeriod {
+  const now = new Date();
+  return {
+    mes: now.getMonth() + 1,
+    anio: now.getFullYear(),
+  };
+}
 
 export function DashboardPage() {
-  const periodo = useMemo(() => {
-    const now = new Date();
-    const mes = now.getMonth() + 1;
-    const anio = now.getFullYear();
-    return { mes, anio, label: formatMesAnio(mes, anio) };
-  }, []);
-
+  const [period, setPeriod] = useState<DashboardPeriod>(getCurrentPeriod);
   const [data, setData] = useState<DashboardData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -25,8 +30,8 @@ export function DashboardPage() {
 
     try {
       const response = await dashboardService.get({
-        mes: periodo.mes,
-        anio: periodo.anio,
+        mes: period.mes,
+        anio: period.anio,
       });
       setData(response);
     } catch (err) {
@@ -38,11 +43,26 @@ export function DashboardPage() {
     } finally {
       setLoading(false);
     }
-  }, [periodo.mes, periodo.anio]);
+  }, [period.mes, period.anio]);
 
   useEffect(() => {
     void loadDashboard();
   }, [loadDashboard]);
+
+  function handlePeriodChange(value: string) {
+    const parsed = fromMonthInputValue(value);
+    if (parsed) {
+      setPeriod(parsed);
+    }
+  }
+
+  function handleResetPeriod() {
+    setPeriod(getCurrentPeriod());
+  }
+
+  const isCurrentMonth =
+    period.mes === getCurrentPeriod().mes &&
+    period.anio === getCurrentPeriod().anio;
 
   return (
     <div className="dashboard-page">
@@ -57,14 +77,36 @@ export function DashboardPage() {
               Resumen operativo y financiero del negocio
             </p>
           </div>
+
           <div className="dashboard-page__period">
-            <span className="dashboard-page__period-label text-muted">
+            <label
+              htmlFor="dashboard-period"
+              className="dashboard-page__period-label text-muted"
+            >
               Período
-            </span>
-            <span className="dashboard-page__period-value">
-              <i className="bi bi-calendar3 me-2" aria-hidden />
-              {periodo.label}
-            </span>
+            </label>
+            <div className="d-flex align-items-center gap-2 flex-wrap">
+              <input
+                id="dashboard-period"
+                type="month"
+                className="form-control form-control-sm dashboard-page__period-input"
+                value={toMonthInputValue(period.mes, period.anio)}
+                onChange={(event) => handlePeriodChange(event.target.value)}
+                max={toMonthInputValue(
+                  getCurrentPeriod().anio,
+                  getCurrentPeriod().mes,
+                )}
+              />
+              {!isCurrentMonth ? (
+                <button
+                  type="button"
+                  className="btn btn-sm btn-outline-secondary"
+                  onClick={handleResetPeriod}
+                >
+                  Mes actual
+                </button>
+              ) : null}
+            </div>
           </div>
         </div>
       </header>

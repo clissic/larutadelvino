@@ -6,8 +6,8 @@ import { ApiError } from '../services/api';
 export function LoginPage() {
   const { login, isAuthenticated, isLoading } = useAuth();
   const navigate = useNavigate();
-  const [email, setEmail] = useState('admin@larutadelvino.com');
-  const [password, setPassword] = useState('Admin123!');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
@@ -38,7 +38,7 @@ export function LoginPage() {
         <div className="card-body p-4">
           <div className="text-center mb-4">
             <i className="bi bi-signpost-2 text-danger fs-1" />
-            <h1 className="h4 mt-2 mb-1">La Ruta del Vino</h1>
+            <h1 className="h4 mt-2 mb-1">Gestión comercial</h1>
             <p className="text-muted mb-0">Iniciá sesión para continuar</p>
           </div>
 

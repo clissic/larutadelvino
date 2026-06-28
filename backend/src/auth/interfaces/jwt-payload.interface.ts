@@ -10,5 +10,8 @@ export interface AuthUser {
   id: string;
   email: string;
   nombre: string;
+  apellido: string;
+  telefono: string | null;
+  nombreCompleto: string;
   rol: RolUsuario;
 }

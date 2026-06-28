@@ -2,6 +2,7 @@ import { Type } from 'class-transformer';
 import {
   ArrayMinSize,
   IsArray,
+  IsBoolean,
   IsDateString,
   IsEnum,
   IsInt,
@@ -13,7 +14,11 @@ import {
   Min,
   ValidateNested,
 } from 'class-validator';
-import { TipoLineaDetalle } from '../../generated/prisma/client';
+import {
+  MedioPago,
+  MotivoCompraDiferencia,
+  TipoLineaDetalle,
+} from '../../generated/prisma/client';
 
 export class CompraDetalleDto {
   @IsUUID()
@@ -60,6 +65,10 @@ export class CreateCompraDto {
   @IsOptional()
   observaciones?: string;
 
+  @IsBoolean()
+  @IsOptional()
+  usarCredito?: boolean;
+
   @IsArray()
   @ArrayMinSize(1)
   @ValidateNested({ each: true })
@@ -96,10 +105,56 @@ export class UpdateCompraDto {
   @IsOptional()
   observaciones?: string;
 
+  @IsBoolean()
+  @IsOptional()
+  usarCredito?: boolean;
+
   @IsArray()
   @ArrayMinSize(1)
   @ValidateNested({ each: true })
   @Type(() => CompraDetalleDto)
   @IsOptional()
   detalles?: CompraDetalleDto[];
+}
+
+export class CompraDiferenciaDto {
+  @IsUUID()
+  productoId: string;
+
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 4 })
+  @Min(0.0001)
+  cantidad: number;
+
+  @IsEnum(MotivoCompraDiferencia)
+  motivo: MotivoCompraDiferencia;
+
+  @IsString()
+  @IsOptional()
+  observaciones?: string;
+}
+
+export class RecibirCompraDto {
+  @IsDateString()
+  @IsOptional()
+  fechaRecepcion?: string;
+
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => CompraDiferenciaDto)
+  @IsOptional()
+  diferencias?: CompraDiferenciaDto[];
+}
+
+export class RegistrarPagoCompraDto {
+  @IsEnum(MedioPago)
+  medioPago: MedioPago;
+
+  @IsDateString()
+  @IsOptional()
+  fecha?: string;
+
+  @IsString()
+  @IsOptional()
+  observaciones?: string;
 }

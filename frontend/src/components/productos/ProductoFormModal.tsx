@@ -364,7 +364,7 @@ export function ProductoFormModal({
 
                     <div className="col-md-4">
                       <label htmlFor="precioCompra" className="form-label">
-                        Precio de compra
+                        Precio de compra (IVA inc.)
                       </label>
                       <input
                         id="precioCompra"
@@ -385,7 +385,7 @@ export function ProductoFormModal({
 
                     <div className="col-md-4">
                       <label htmlFor="precioVenta" className="form-label">
-                        Precio de venta
+                        Precio de venta (IVA inc.)
                       </label>
                       <input
                         id="precioVenta"

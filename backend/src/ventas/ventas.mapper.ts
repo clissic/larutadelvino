@@ -9,7 +9,10 @@ function calcularDesgloseEnvases(
 
   for (const detalle of detalles) {
     const subtotal = Number(detalle.subtotal);
-    if (detalle.tipoLinea === TipoLineaDetalle.MERCADERIA) {
+    if (
+      detalle.tipoLinea === TipoLineaDetalle.MERCADERIA ||
+      detalle.tipoLinea === TipoLineaDetalle.ENVASE_VENDIDO
+    ) {
       subtotalMercaderia += subtotal;
     } else if (
       detalle.tipoLinea === TipoLineaDetalle.ENVASE_ENTREGADO ||

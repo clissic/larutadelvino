@@ -3,13 +3,14 @@ import { Link } from 'react-router-dom';
 import { VentasTable } from '../components/ventas/VentasTable';
 import { PageHeader } from '../components/ui/PagePlaceholder';
 import { useAuth } from '../context/AuthContext';
+import { canWriteVentas } from '../lib/permissions';
 import { ApiError } from '../services/api';
 import { ventasService } from '../services/ventas.service';
 import type { Venta } from '../types/venta';
 
 export function VentasPage() {
   const { user } = useAuth();
-  const canEdit = user?.rol === 'ADMIN' || user?.rol === 'VENDEDOR';
+  const canEdit = canWriteVentas(user?.rol);
 
   const [ventas, setVentas] = useState<Venta[]>([]);
   const [loading, setLoading] = useState(true);
