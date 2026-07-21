@@ -22,6 +22,7 @@ import { sanitizeCantidadEntera } from '../../utils/cantidad';
 import { useImpuestosIva } from '../../hooks/useImpuestosIva';
 import { precioSinIva, subtotalLineaNeto } from '../../utils/impuestos';
 import { calcularTotalesNotaCredito } from '../../utils/nota-credito-totales';
+import { todayIsoDate } from '../../utils/fecha';
 
 interface LineaCantidad {
   productoId: string;
@@ -34,10 +35,6 @@ interface NotaCreditoEnvasesFormProps {
   lockProveedor?: boolean;
   embedded?: boolean;
   onCancel?: () => void;
-}
-
-function todayIsoDate(): string {
-  return new Date().toISOString().slice(0, 10);
 }
 
 export function NotaCreditoEnvasesForm({
@@ -104,9 +101,12 @@ export function NotaCreditoEnvasesForm({
         );
 
         if (isNew) {
-          setProveedorId(
-            initialProveedorId ?? proveedoresData[0]?.id ?? '',
-          );
+          const proveedorInicial =
+            initialProveedorId &&
+            proveedoresData.some((p) => p.id === initialProveedorId)
+              ? initialProveedorId
+              : (proveedoresData[0]?.id ?? '');
+          setProveedorId(proveedorInicial);
           setUbicacionId(ubicacionesData[0]?.id ?? '');
           setLineas(
             botellas.map((producto) => ({
@@ -329,14 +329,18 @@ export function NotaCreditoEnvasesForm({
                 className="form-select"
                 value={proveedorId}
                 onChange={(e) => setProveedorId(e.target.value)}
-                disabled={readonly || lockProveedor}
+                disabled={readonly || lockProveedor || proveedores.length === 0}
                 required
               >
-                {proveedores.map((proveedor) => (
-                  <option key={proveedor.id} value={proveedor.id}>
-                    {proveedor.codigo} — {proveedor.razonSocial}
-                  </option>
-                ))}
+                {proveedores.length === 0 ? (
+                  <option value="">Sin proveedores disponibles</option>
+                ) : (
+                  proveedores.map((proveedor) => (
+                    <option key={proveedor.id} value={proveedor.id}>
+                      {proveedor.codigo} — {proveedor.razonSocial}
+                    </option>
+                  ))
+                )}
               </select>
             </div>
 

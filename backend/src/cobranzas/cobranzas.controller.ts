@@ -7,8 +7,9 @@ import {
   Post,
   Query,
 } from '@nestjs/common';
-import { Roles } from '../auth/decorators/auth.decorators';
+import { CurrentUser, Roles } from '../auth/decorators/auth.decorators';
 import { ROLES_WRITE_COBRANZAS } from '../auth/permissions';
+import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
 import { CobranzasService } from './cobranzas.service';
 import { CreateCobranzaDto } from './dto/cobranza.dto';
 
@@ -38,7 +39,19 @@ export class CobranzasController {
 
   @Roles(...ROLES_WRITE_COBRANZAS)
   @Post()
-  create(@Body() dto: CreateCobranzaDto) {
-    return this.cobranzasService.create(dto);
+  create(
+    @Body() dto: CreateCobranzaDto,
+    @CurrentUser() user: JwtPayload,
+  ) {
+    return this.cobranzasService.create(dto, user.sub);
+  }
+
+  @Roles(...ROLES_WRITE_COBRANZAS)
+  @Post(':id/anular')
+  anular(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUser() user: JwtPayload,
+  ) {
+    return this.cobranzasService.anular(id, user.sub);
   }
 }

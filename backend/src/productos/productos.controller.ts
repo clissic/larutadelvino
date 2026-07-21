@@ -8,8 +8,9 @@ import {
   Patch,
   Post,
 } from '@nestjs/common';
-import { Roles } from '../auth/decorators/auth.decorators';
+import { Roles, CurrentUser } from '../auth/decorators/auth.decorators';
 import { ROLES_WRITE_CATALOGO } from '../auth/permissions';
+import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
 import { CreateProductoDto } from './dto/create-producto.dto';
 import { UpdateProductoDto } from './dto/update-producto.dto';
 import { ProductosService } from './productos.service';
@@ -30,8 +31,11 @@ export class ProductosController {
 
   @Roles(...ROLES_WRITE_CATALOGO)
   @Post()
-  create(@Body() dto: CreateProductoDto) {
-    return this.productosService.create(dto);
+  create(
+    @Body() dto: CreateProductoDto,
+    @CurrentUser() user: JwtPayload,
+  ) {
+    return this.productosService.create(dto, user.sub);
   }
 
   @Roles(...ROLES_WRITE_CATALOGO)
@@ -39,8 +43,9 @@ export class ProductosController {
   update(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: UpdateProductoDto,
+    @CurrentUser() user: JwtPayload,
   ) {
-    return this.productosService.update(id, dto);
+    return this.productosService.update(id, dto, user.sub);
   }
 
   @Roles(...ROLES_WRITE_CATALOGO)

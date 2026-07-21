@@ -21,6 +21,7 @@ import type {
   CobranzaPayload,
 } from '../../types/cobranza';
 import { formatFecha, formatMoneda } from '../../types/compra';
+import { solicitarPdf } from '../../utils/pdf-placeholder';
 
 export function CajaCobranzasTab() {
   const { user } = useAuth();
@@ -38,6 +39,7 @@ export function CajaCobranzasTab() {
   const [formOpen, setFormOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [detailTarget, setDetailTarget] = useState<Cobranza | null>(null);
+  const [anulandoId, setAnulandoId] = useState<string | null>(null);
 
   const loadCobranzas = useCallback(async () => {
     setLoading(true);
@@ -142,6 +144,34 @@ export function CajaCobranzasTab() {
           ? err.message
           : 'No se pudo cargar el detalle del cobro',
       );
+    }
+  }
+
+  async function handleAnular(cobro: CajaCobroItem) {
+    if (
+      !window.confirm(
+        `¿Anular el recibo ${cobro.numeroRecibo}? Se revertirán los movimientos de cuenta corriente.`,
+      )
+    ) {
+      return;
+    }
+
+    setAnulandoId(cobro.id);
+    setError(null);
+
+    try {
+      await cobranzasService.anular(cobro.id);
+      await Promise.all([
+        loadDeuda(clienteId),
+        loadCobranzas(),
+        loadClientes(),
+      ]);
+    } catch (err) {
+      setError(
+        err instanceof ApiError ? err.message : 'No se pudo anular el cobro',
+      );
+    } finally {
+      setAnulandoId(null);
     }
   }
 
@@ -268,14 +298,46 @@ export function CajaCobranzasTab() {
                     <td>{labelMedioPagoCaja(cobro.medioPago)}</td>
                     <td className="text-end">{formatMoneda(cobro.monto)}</td>
                     <td className="text-end">
-                      <button
-                        type="button"
-                        className="btn btn-sm btn-outline-secondary"
-                        onClick={() => void handleView(cobro)}
-                      >
-                        <i className="bi bi-eye me-1" />
-                        Ver
-                      </button>
+                      <div className="btn-group btn-group-sm">
+                        <button
+                          type="button"
+                          className="btn btn-outline-secondary"
+                          onClick={() => void handleView(cobro)}
+                          title="Ver"
+                        >
+                          <i className="bi bi-eye" />
+                        </button>
+                        {(!cobro.estado || cobro.estado === 'ACTIVA') &&
+                        canEdit ? (
+                          <button
+                            type="button"
+                            className="btn btn-outline-danger"
+                            title="Anular"
+                            disabled={anulandoId === cobro.id}
+                            onClick={() => void handleAnular(cobro)}
+                          >
+                            {anulandoId === cobro.id ? (
+                              <span
+                                className="spinner-border spinner-border-sm"
+                                role="status"
+                                aria-hidden="true"
+                              />
+                            ) : (
+                              <i className="bi bi-x-circle" />
+                            )}
+                          </button>
+                        ) : null}
+                        <button
+                          type="button"
+                          className="btn btn-outline-secondary"
+                          title="Descargar PDF"
+                          onClick={() =>
+                            solicitarPdf('cobranza', cobro.estado ?? 'ACTIVA')
+                          }
+                        >
+                          <i className="bi bi-file-earmark-pdf" />
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 ))}

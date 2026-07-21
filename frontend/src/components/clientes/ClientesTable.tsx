@@ -79,7 +79,16 @@ export function ClientesTable({
                   {formatMoneda(cliente.limiteCredito)}
                 </td>
                 <td className="text-end">
-                  {formatMoneda(cliente.saldoCuentaCorriente)}
+                  <span
+                    className={
+                      cliente.limiteCredito !== null &&
+                      cliente.saldoCuentaCorriente > cliente.limiteCredito
+                        ? 'text-danger fw-semibold'
+                        : undefined
+                    }
+                  >
+                    {formatMoneda(cliente.saldoCuentaCorriente)}
+                  </span>
                 </td>
                 {canEdit ? (
                   <td className="text-end">

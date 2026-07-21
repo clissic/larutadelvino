@@ -4,18 +4,31 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { Prisma, TipoMovimientoStock } from '../generated/prisma/client';
+import {
+  AccionActividad,
+  EntidadActividad,
+  Prisma,
+  TipoMovimientoStock,
+} from '../generated/prisma/client';
+import { ActividadLogService } from '../common/actividad-log.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { StockAlertService } from '../notifications/stock-alert.service';
+import { withCreatedBy } from '../common/audit.utils';
 import {
   CreateMovimientoStockDto,
   MovimientosQueryDto,
   StockQueryDto,
+  UpdateMovimientoStockDto,
 } from './dto/stock.dto';
-import { mapMovimiento, movimientoSelect, labelTipoProveedor } from './stock.mapper';
+import { esMovimientoEditable, mapMovimiento, movimientoSelect, labelTipoProveedor } from './stock.mapper';
 
 @Injectable()
 export class StockService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly actividadLog: ActividadLogService,
+    private readonly stockAlertService: StockAlertService,
+  ) {}
 
   async getStockActual(query: StockQueryDto) {
     const where = this.buildStockWhere(query);
@@ -189,21 +202,20 @@ export class StockService {
     });
   }
 
-  async createMovimiento(dto: CreateMovimientoStockDto) {
+  async createMovimiento(dto: CreateMovimientoStockDto, userId?: string) {
     await this.ensureProducto(dto.productoId);
     await this.ensureUbicacion(dto.ubicacionId);
 
     const cantidad = await this.resolveCantidad(dto);
+    const cantidadAntes = await this.getCantidadActual(
+      dto.productoId,
+      dto.ubicacionId,
+    );
 
     if (cantidad < 0) {
-      const stockActual = await this.getCantidadActual(
-        dto.productoId,
-        dto.ubicacionId,
-      );
-
-      if (stockActual + cantidad < 0) {
+      if (cantidadAntes + cantidad < 0) {
         throw new ConflictException(
-          `Stock insuficiente. Disponible: ${stockActual}`,
+          `Stock insuficiente. Disponible: ${cantidadAntes}`,
         );
       }
     }
@@ -216,11 +228,134 @@ export class StockService {
         cantidad,
         motivo: this.buildMotivo(dto, cantidad),
         fecha: dto.fecha ? new Date(dto.fecha) : undefined,
+        ...withCreatedBy(userId),
       },
       select: movimientoSelect,
     });
 
-    return mapMovimiento(movimiento);
+    const mapped = mapMovimiento(movimiento);
+
+    void this.actividadLog.registrarDesdeUsuario(userId, {
+      accion: AccionActividad.CREAR,
+      entidad: EntidadActividad.MOVIMIENTO_STOCK,
+      entidadId: movimiento.id,
+      referencia: movimiento.id,
+      detalle: `Movimiento de stock ${dto.tipo} por ${cantidad} unidades`,
+    });
+
+    void this.stockAlertService.checkAfterMovement(
+      dto.productoId,
+      dto.ubicacionId,
+      cantidadAntes,
+    );
+
+    return mapped;
+  }
+
+  async deleteMovimiento(id: string, userId?: string) {
+    const existente = await this.findMovimientoEditable(id);
+    const cantidadAntes = await this.getCantidadActual(
+      existente.productoId,
+      existente.ubicacionId,
+    );
+
+    await this.assertStockNoNegativoTrasCambio(
+      existente.productoId,
+      existente.ubicacionId,
+      -Number(existente.cantidad),
+    );
+
+    await this.prisma.movimientoStock.delete({ where: { id } });
+
+    void this.actividadLog.registrarDesdeUsuario(userId, {
+      accion: AccionActividad.ELIMINAR,
+      entidad: EntidadActividad.MOVIMIENTO_STOCK,
+      entidadId: id,
+      referencia: existente.producto.codigo,
+      detalle: `Eliminó movimiento ${existente.tipo} (${Number(existente.cantidad)} u.)`,
+    });
+
+    void this.stockAlertService.checkAfterMovement(
+      existente.productoId,
+      existente.ubicacionId,
+      cantidadAntes,
+    );
+
+    return { message: 'Movimiento eliminado' };
+  }
+
+  async updateMovimiento(
+    id: string,
+    dto: UpdateMovimientoStockDto,
+    userId?: string,
+  ) {
+    const existente = await this.findMovimientoEditable(id);
+
+    await this.ensureProducto(dto.productoId);
+    await this.ensureUbicacion(dto.ubicacionId);
+
+    const cantidadNueva = await this.resolveCantidad(dto, {
+      excludeMovimientoId: id,
+      previousProductoId: existente.productoId,
+      previousUbicacionId: existente.ubicacionId,
+      previousCantidad: Number(existente.cantidad),
+    });
+
+    await this.assertStockTrasActualizacion(
+      existente.productoId,
+      existente.ubicacionId,
+      Number(existente.cantidad),
+      dto.productoId,
+      dto.ubicacionId,
+      cantidadNueva,
+    );
+
+    const cantidadAntes = await this.getCantidadActual(
+      existente.productoId,
+      existente.ubicacionId,
+    );
+
+    const movimiento = await this.prisma.movimientoStock.update({
+      where: { id },
+      data: {
+        productoId: dto.productoId,
+        ubicacionId: dto.ubicacionId,
+        tipo: dto.tipo,
+        cantidad: cantidadNueva,
+        motivo: this.buildMotivo(dto, cantidadNueva),
+        fecha: dto.fecha ? new Date(dto.fecha) : undefined,
+      },
+      select: movimientoSelect,
+    });
+
+    const mapped = mapMovimiento(movimiento);
+
+    void this.actividadLog.registrarDesdeUsuario(userId, {
+      accion: AccionActividad.MODIFICAR,
+      entidad: EntidadActividad.MOVIMIENTO_STOCK,
+      entidadId: movimiento.id,
+      referencia: movimiento.producto.codigo,
+      detalle: `Modificó movimiento ${dto.tipo} (${cantidadNueva} u.)`,
+    });
+
+    void this.stockAlertService.checkAfterMovement(
+      dto.productoId,
+      dto.ubicacionId,
+      cantidadAntes,
+    );
+
+    if (
+      dto.productoId !== existente.productoId ||
+      dto.ubicacionId !== existente.ubicacionId
+    ) {
+      void this.stockAlertService.checkAfterMovement(
+        existente.productoId,
+        existente.ubicacionId,
+        cantidadAntes,
+      );
+    }
+
+    return mapped;
   }
 
   async registrarMovimientoAutomatico(data: {
@@ -241,15 +376,15 @@ export class StockService {
         ? -cantidadAbsoluta
         : cantidadAbsoluta;
 
-    if (cantidad < 0) {
-      const stockActual = await this.getCantidadActual(
-        data.productoId,
-        data.ubicacionId,
-      );
+    const cantidadAntes = await this.getCantidadActual(
+      data.productoId,
+      data.ubicacionId,
+    );
 
-      if (stockActual + cantidad < 0) {
+    if (cantidad < 0) {
+      if (cantidadAntes + cantidad < 0) {
         throw new ConflictException(
-          `Stock insuficiente. Disponible: ${stockActual}`,
+          `Stock insuficiente. Disponible: ${cantidadAntes}`,
         );
       }
     }
@@ -267,10 +402,24 @@ export class StockService {
       select: movimientoSelect,
     });
 
+    void this.stockAlertService.checkAfterMovement(
+      data.productoId,
+      data.ubicacionId,
+      cantidadAntes,
+    );
+
     return mapMovimiento(movimiento);
   }
 
-  private async resolveCantidad(dto: CreateMovimientoStockDto): Promise<number> {
+  private async resolveCantidad(
+    dto: CreateMovimientoStockDto,
+    context?: {
+      excludeMovimientoId: string;
+      previousProductoId: string;
+      previousUbicacionId: string;
+      previousCantidad: number;
+    },
+  ): Promise<number> {
     switch (dto.tipo) {
       case TipoMovimientoStock.COMPRA: {
         if (dto.cantidad === undefined || dto.cantidad <= 0) {
@@ -319,7 +468,13 @@ export class StockService {
           dto.productoId,
           dto.ubicacionId,
         );
-        const delta = dto.cantidadContada - stockActual;
+        const stockSinMovimiento =
+          context &&
+          context.previousProductoId === dto.productoId &&
+          context.previousUbicacionId === dto.ubicacionId
+            ? stockActual - context.previousCantidad
+            : stockActual;
+        const delta = dto.cantidadContada - stockSinMovimiento;
 
         if (delta === 0) {
           throw new BadRequestException(
@@ -333,6 +488,84 @@ export class StockService {
       default:
         throw new BadRequestException('Tipo de movimiento no soportado');
     }
+  }
+
+  private async findMovimientoEditable(id: string) {
+    const movimiento = await this.prisma.movimientoStock.findUnique({
+      where: { id },
+      select: movimientoSelect,
+    });
+
+    if (!movimiento) {
+      throw new NotFoundException(`Movimiento ${id} no encontrado`);
+    }
+
+    if (!esMovimientoEditable(movimiento.tipo, movimiento.referenciaId)) {
+      throw new BadRequestException(
+        'Solo se pueden modificar o eliminar movimientos manuales sin documento asociado',
+      );
+    }
+
+    return movimiento;
+  }
+
+  private async assertStockNoNegativoTrasCambio(
+    productoId: string,
+    ubicacionId: string,
+    delta: number,
+  ): Promise<void> {
+    if (delta >= 0) {
+      return;
+    }
+
+    const cantidadActual = await this.getCantidadActual(productoId, ubicacionId);
+
+    if (cantidadActual + delta < 0) {
+      throw new ConflictException(
+        `Stock insuficiente. Disponible: ${cantidadActual}`,
+      );
+    }
+  }
+
+  private async assertStockTrasActualizacion(
+    productoIdAnterior: string,
+    ubicacionIdAnterior: string,
+    cantidadAnterior: number,
+    productoIdNuevo: string,
+    ubicacionIdNuevo: string,
+    cantidadNueva: number,
+  ): Promise<void> {
+    const mismoPar =
+      productoIdAnterior === productoIdNuevo &&
+      ubicacionIdAnterior === ubicacionIdNuevo;
+
+    if (mismoPar) {
+      const cantidadActual = await this.getCantidadActual(
+        productoIdNuevo,
+        ubicacionIdNuevo,
+      );
+      const cantidadResultante =
+        cantidadActual - cantidadAnterior + cantidadNueva;
+
+      if (cantidadResultante < 0) {
+        throw new ConflictException(
+          `Stock insuficiente. Disponible: ${cantidadActual - cantidadAnterior}`,
+        );
+      }
+
+      return;
+    }
+
+    await this.assertStockNoNegativoTrasCambio(
+      productoIdAnterior,
+      ubicacionIdAnterior,
+      -cantidadAnterior,
+    );
+    await this.assertStockNoNegativoTrasCambio(
+      productoIdNuevo,
+      ubicacionIdNuevo,
+      cantidadNueva,
+    );
   }
 
   private buildMotivo(

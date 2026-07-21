@@ -6,15 +6,22 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import {
+  AccionActividad,
   EstadoCompra,
+  EntidadActividad,
   EstadoNotaCreditoProveedor,
   PresentacionProducto,
   TipoNotaCreditoProveedor,
 } from '../generated/prisma/client';
+import { ActividadLogService } from '../common/actividad-log.service';
 import { isCategoriaBotellas } from '../categorias/categoria.constants';
 import { calcularTotalesNotaCredito } from '../common/nota-credito.utils';
+import { DocumentoSecuenciaService } from '../common/documento-secuencia.service';
+import { TIPOS_SECUENCIA } from '../common/documento-secuencia.constants';
 import { redondearMoneda } from '../common/moneda.utils';
 import { PrismaService } from '../prisma/prisma.service';
+import { AlertInstantService } from '../notifications/alert-instant.service';
+import { ALERTA_TIPOS } from '../notifications/notifications.types';
 import { buildNombreProducto } from '../productos/producto.constants';
 import {
   CreateNotaCreditoProveedorDto,
@@ -37,7 +44,10 @@ const PRESENTACIONES_ENVASES: PresentacionProducto[] = [
 export class NotasCreditoProveedorService {
   constructor(
     private readonly prisma: PrismaService,
+    private readonly actividadLog: ActividadLogService,
     private readonly configService: ConfigService,
+    private readonly alertInstantService: AlertInstantService,
+    private readonly documentoSecuenciaService: DocumentoSecuenciaService,
   ) {}
 
   async findAll(tipo?: TipoNotaCreditoProveedor, proveedorId?: string) {
@@ -170,7 +180,7 @@ export class NotasCreditoProveedorService {
     return mapNotaCreditoProveedor(nota);
   }
 
-  async create(dto: CreateNotaCreditoProveedorDto) {
+  async create(dto: CreateNotaCreditoProveedorDto, userId?: string) {
     if (
       dto.tipo === TipoNotaCreditoProveedor.METAS ||
       dto.tipo === TipoNotaCreditoProveedor.MAILING
@@ -225,10 +235,18 @@ export class NotasCreditoProveedorService {
       select: notaCreditoProveedorSelect,
     });
 
+    void this.actividadLog.registrarDesdeUsuario(userId, {
+      accion: AccionActividad.CREAR,
+      entidad: EntidadActividad.NOTA_CREDITO,
+      entidadId: nota.id,
+      referencia: nota.numero,
+      detalle: `Nota de crédito creada ${nota.numero} por ${Number(nota.total).toFixed(2)}`,
+    });
+
     return mapNotaCreditoProveedor(nota);
   }
 
-  async update(id: string, dto: UpdateNotaCreditoProveedorDto) {
+  async update(id: string, dto: UpdateNotaCreditoProveedorDto, userId?: string) {
     const nota = await this.findOne(id);
 
     if (nota.estado !== EstadoNotaCreditoProveedor.BORRADOR) {
@@ -308,10 +326,18 @@ export class NotasCreditoProveedorService {
       });
     });
 
+    void this.actividadLog.registrarDesdeUsuario(userId, {
+      accion: AccionActividad.MODIFICAR,
+      entidad: EntidadActividad.NOTA_CREDITO,
+      entidadId: updated.id,
+      referencia: updated.numero,
+      detalle: `Nota de crédito actualizada ${updated.numero} por ${Number(updated.total).toFixed(2)}`,
+    });
+
     return mapNotaCreditoProveedor(updated);
   }
 
-  async confirmar(id: string) {
+  async confirmar(id: string, userId?: string) {
     const nota = await this.findOne(id);
 
     if (nota.estado !== EstadoNotaCreditoProveedor.BORRADOR) {
@@ -362,10 +388,29 @@ export class NotasCreditoProveedorService {
       return notaDb;
     });
 
-    return mapNotaCreditoProveedor(confirmada);
+    const mapped = mapNotaCreditoProveedor(confirmada);
+    void this.alertInstantService.send(
+      ALERTA_TIPOS.NC_CONFIRMADA,
+      {
+        numero: mapped.numero,
+        proveedorNombre: mapped.proveedorNombre,
+        subtotal: mapped.subtotal,
+      },
+      mapped.id,
+    );
+
+    void this.actividadLog.registrarDesdeUsuario(userId, {
+      accion: AccionActividad.CONFIRMAR,
+      entidad: EntidadActividad.NOTA_CREDITO,
+      entidadId: mapped.id,
+      referencia: mapped.numero,
+      detalle: `Nota de crédito confirmada ${mapped.numero} por ${mapped.total.toFixed(2)}`,
+    });
+
+    return mapped;
   }
 
-  async remove(id: string) {
+  async remove(id: string, userId?: string) {
     const nota = await this.findOne(id);
 
     if (nota.estado !== EstadoNotaCreditoProveedor.BORRADOR) {
@@ -375,6 +420,14 @@ export class NotasCreditoProveedorService {
     }
 
     await this.prisma.notaCreditoProveedor.delete({ where: { id } });
+
+    void this.actividadLog.registrarDesdeUsuario(userId, {
+      accion: AccionActividad.ELIMINAR,
+      entidad: EntidadActividad.NOTA_CREDITO,
+      entidadId: nota.id,
+      referencia: nota.numero,
+      detalle: `Nota de crédito eliminada ${nota.numero} por ${nota.total.toFixed(2)}`,
+    });
 
     return { message: 'Nota de crédito eliminada correctamente' };
   }
@@ -478,17 +531,14 @@ export class NotasCreditoProveedorService {
   }
 
   private async generateNumero(tipo: TipoNotaCreditoProveedor): Promise<string> {
-    const prefix =
+    const secuencia =
       tipo === TipoNotaCreditoProveedor.ENVASES
-        ? 'NCE'
+        ? TIPOS_SECUENCIA.NCE
         : tipo === TipoNotaCreditoProveedor.METAS
-          ? 'NCM'
-          : 'NCML';
-    const total = await this.prisma.notaCreditoProveedor.count({
-      where: { tipo },
-    });
+          ? TIPOS_SECUENCIA.NCM
+          : TIPOS_SECUENCIA.NCML;
 
-    return `${prefix}-${String(total + 1).padStart(4, '0')}`;
+    return this.documentoSecuenciaService.siguienteNumero(secuencia);
   }
 
   private async ensureProveedor(proveedorId: string): Promise<void> {

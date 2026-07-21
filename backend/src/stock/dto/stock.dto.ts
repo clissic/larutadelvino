@@ -60,6 +60,8 @@ export class CreateMovimientoStockDto {
   fecha?: string;
 }
 
+export class UpdateMovimientoStockDto extends CreateMovimientoStockDto {}
+
 export class StockQueryDto {
   @IsOptional()
   @IsUUID()

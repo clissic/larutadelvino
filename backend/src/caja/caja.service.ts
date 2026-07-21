@@ -4,10 +4,14 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import {
+  AccionActividad,
+  EntidadActividad,
   MedioPago,
   RepartoDestino,
   RepartoModoLinea,
+  EstadoCobranza,
 } from '../generated/prisma/client';
+import { ActividadLogService } from '../common/actividad-log.service';
 import { GrossProfitService } from '../common/gross-profit.service';
 import {
   getFechaEfectivaCobranza,
@@ -45,6 +49,7 @@ const DISPONIBLE_TOLERANCE = 0.01;
 export class CajaService {
   constructor(
     private readonly prisma: PrismaService,
+    private readonly actividadLog: ActividadLogService,
     private readonly grossProfitService: GrossProfitService,
   ) {}
 
@@ -178,6 +183,14 @@ export class CajaService {
           select: { nombre: true, apellido: true },
         },
       },
+    });
+
+    void this.actividadLog.registrarDesdeUsuario(createdById, {
+      accion: AccionActividad.CREAR,
+      entidad: EntidadActividad.REPARTO_GANANCIA,
+      entidadId: linea.id,
+      referencia: `S${input.semana}-${input.anio}`,
+      detalle: `Reparto ${input.destino} por ${Number(linea.monto).toFixed(2)}`,
     });
 
     return this.mapLinea(linea);
@@ -406,6 +419,7 @@ export class CajaService {
 
   private async getCobranzasEnPeriodo(period: ReturnType<typeof resolvePeriod>) {
     const cobros = await this.prisma.cobranza.findMany({
+      where: { estado: EstadoCobranza.ACTIVA },
       select: {
         id: true,
         numeroRecibo: true,

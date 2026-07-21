@@ -1,4 +1,10 @@
 export type MedioPago = 'EFECTIVO' | 'TRANSFERENCIA' | 'CHEQUE';
+export type EstadoCobranza = 'ACTIVA' | 'ANULADA';
+
+export const ESTADO_COBRANZA_LABELS: Record<EstadoCobranza, string> = {
+  ACTIVA: 'Activa',
+  ANULADA: 'Anulada',
+};
 
 export const MEDIO_PAGO_LABELS: Record<MedioPago, string> = {
   EFECTIVO: 'Efectivo',
@@ -57,6 +63,7 @@ export interface Cobranza {
   fecha: string;
   fechaCobroCheque: string | null;
   montoTotal: number;
+  estado?: EstadoCobranza;
   medioPago: MedioPago;
   observaciones: string | null;
   createdAt: string;
@@ -86,9 +93,7 @@ export function formatMoneda(value: number): string {
   }).format(value);
 }
 
-export function formatFecha(value: string): string {
-  return new Intl.DateTimeFormat('es-AR').format(new Date(value));
-}
+export { formatFecha } from '../utils/fecha';
 
 export function labelMedioPago(medio: MedioPago): string {
   return MEDIO_PAGO_LABELS[medio];

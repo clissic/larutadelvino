@@ -17,23 +17,25 @@ Documento de reglas de negocio para desarrolladores. Describe el comportamiento 
 | AUTH-01 | Todas las rutas de API requieren JWT, salvo `POST /api/auth/login` y endpoints `@Public()`. |
 | AUTH-02 | Login con email + contraseña. Error genérico *"Credenciales inválidas"* si usuario inexistente, inactivo o contraseña incorrecta. |
 | AUTH-03 | Contraseñas hasheadas con bcrypt (10 rondas). |
-| AUTH-04 | Solo `ADMIN` gestiona usuarios (`/api/usuarios`). |
-| AUTH-05 | Escritura protegida con `@Roles()`. Lectura disponible para `ADMIN`, `USER` y `GUEST` autenticados. |
+| AUTH-04 | `ADMIN` y `DEV` gestionan usuarios (`/api/usuarios`). |
+| AUTH-05 | Escritura protegida con `@Roles()`. Lectura disponible para `ADMIN`, `USER`, `GUEST` y `DEV` autenticados. |
 | AUTH-06 | El frontend deshabilita acciones según rol; la autorización definitiva está en el backend. |
+| AUTH-07 | Rol `DEV`: mismos permisos operativos que `ADMIN` más acceso a `/api/dev/reset` y sección Desarrollador en UI. |
 
 ### 1.2 Roles y permisos de escritura
 
 | Módulo | Roles con escritura |
 |--------|---------------------|
-| Productos | `ADMIN` |
-| Proveedores | `ADMIN` |
-| Compras | `ADMIN` |
-| Notas de crédito proveedor | `ADMIN` |
-| Stock (movimientos manuales) | `ADMIN` |
-| Clientes | `ADMIN` |
-| Ventas | `ADMIN`, `USER` |
-| Cobranzas | `ADMIN`, `USER` |
-| Usuarios | `ADMIN` |
+| Productos | `ADMIN`, `DEV` |
+| Proveedores | `ADMIN`, `DEV` |
+| Compras | `ADMIN`, `DEV` |
+| Notas de crédito proveedor | `ADMIN`, `DEV` |
+| Stock (movimientos manuales y transferencias) | `ADMIN`, `DEV` |
+| Clientes | `ADMIN`, `DEV` |
+| Ventas | `ADMIN`, `USER`, `DEV` |
+| Cobranzas | `ADMIN`, `USER`, `DEV` |
+| Usuarios | `ADMIN`, `DEV` |
+| Desarrollador (reset) | `DEV` |
 | Dashboard | Solo lectura (todos los autenticados) |
 
 ### 1.3 Eliminación lógica
@@ -54,8 +56,11 @@ Documento de reglas de negocio para desarrolladores. Describe el comportamiento 
 | NC envases | `NCE-NNNN` | `NCE-0001` |
 | NC metas | `NCM-NNNN` | `NCM-0001` |
 | NC mailing | `NCML-NNNN` | `NCML-0001` |
+| Transferencia | `TRA-NNNN` | `TRA-0001` |
+| Pago proveedor | `PAG-NNNN` | `PAG-0001` |
+| Proveedor | `PROV-NNNN` | `PROV-0001` |
 
-> La numeración usa `count()` por tipo/entidad. Puede generar huecos o colisiones bajo concurrencia alta.
+> La numeración usa la tabla `DocumentoSecuencia` con incremento atómico (`INSERT … ON CONFLICT DO UPDATE … RETURNING`). El seed inicializa secuencias desde el máximo existente para no retroceder en bases con datos.
 
 ### 1.5 Cálculo de importes (compras y ventas)
 
@@ -135,6 +140,7 @@ Catálogo de vinos y envases asociados a una bodega/proveedor.
 | `categoriaId` | Categoría (ej. tintos, botellas). |
 | `precioCompra` / `precioVenta` | Precios de referencia (c/IVA). |
 | `precioDeposito` | Precio depósito del envase; se actualiza al confirmar NC de envases. |
+| `envaseRetornable` | Si el envase se cobra en compras/ventas. Solo aplica (y se edita) en presentaciones `BOT_1L`, `BOT_1_5L`, `BOT_2L`. Default `true`. |
 | `activo` | Solo activos en documentos nuevos. |
 
 ### 2.3 Reglas
@@ -146,6 +152,7 @@ Catálogo de vinos y envases asociados a una bodega/proveedor.
 | PROD-03 | Al confirmar compra (línea `MERCADERIA`): actualiza `precioCompra` si el precio de línea es menor o igual al actual. |
 | PROD-04 | Al confirmar venta (`MERCADERIA` o `ENVASE_VENDIDO`): actualiza `precioVenta` bajo la misma condición. |
 | PROD-05 | Listado con filtros por categoría, bodega, texto, etc. |
+| PROD-06 | Solo mercadería con presentación `BOT_1L` / `BOT_1_5L` / `BOT_2L` y `envaseRetornable = true` genera líneas `ENVASE_COMPRADO` / `ENVASE_VENDIDO` por match de presentación con categoría Botellas. |
 
 ---
 
@@ -203,14 +210,19 @@ Los pagos al proveedor se gestionan desde la **cuenta corriente** del proveedor 
 
 | ID | Regla |
 |----|-------|
-| COMP-01 | Solo `BORRADOR` editable o eliminable. |
+| COMP-01 | Solo `BORRADOR` editable o eliminable por el flujo normal. Administrador/DEV pueden habilitar edición en `SOLICITADA`, `RECIBIDA` o `CANCELADA` desde la vista de detalle (`Modificar`). |
 | COMP-02 | `BORRADOR` y `SOLICITADA` cancelables; al cancelar solicitada se revierte el crédito aplicado. |
 | COMP-03 | Solicitar exige al menos una línea y proveedor/ubicación válidos. |
 | COMP-04 | Al solicitar: descuenta crédito del proveedor si corresponde; **no** impacta stock. |
 | COMP-05 | Al recibir: `MovimientoStock` tipo `COMPRA` **solo para `MERCADERIA`**; actualiza `precioCompra`; asigna `fechaRecepcion`. |
-| COMP-06 | Las diferencias registradas en recepción no alteran stock por ahora (solo auditoría). |
+| COMP-06 | Al recibir, las diferencias **faltante** y **rotura** reducen el stock ingresado; **sobrante** lo incrementa; **otro** solo auditoría. |
 | COMP-07 | Al recibir: incrementa `Proveedor.saldoCuentaCorriente` y crea movimiento `DEBE` en cuenta corriente. |
 | COMP-08 | Los pagos al proveedor se registran desde la cuenta corriente del proveedor, no desde el pedido. |
+| COMP-09 | `RECIBIDA` puede anularse (`POST /api/compras/:id/anular`): revierte stock efectivo recibido, CC proveedor `HABER`, `estado → CANCELADA`. No revierte crédito ya consumido al solicitar. |
+| COMP-10 | **Compra histórica** (`compraHistorica: true` en `POST /api/compras`): alta directa en `RECIBIDA` con `fechaRecepcion = fecha`, `estadoPago = PAGADO`, `esHistorica = true`. Impacta stock `COMPRA` (+) y `VENTA` (−) en la misma fecha (neto 0). Actualiza `precioCompra`. **No** genera deuda en CC del proveedor, **no** aplica crédito de NC, **no** envía alertas. En dashboard se trata como vendida en efectivo el mismo día: ventas a `precioVenta` de catálogo y CPV al costo de la compra (impacta ventas y ganancia bruta del mes de `fechaRecepcion`). |
+| COMP-11 | Anulación de compra histórica: revierte movimientos `COMPRA` y `VENTA` asociados; **no** toca CC del proveedor; **no** valida stock disponible (impacto neto 0). `estado → CANCELADA`. |
+| COMP-12 | Edición admin de `SOLICITADA`: revierte y reaplica crédito NC; actualiza cabecera y líneas. Edición admin de `RECIBIDA`: revierte y reaplica stock (y VENTA si histórica) y CC (si no histórica); mantiene el crédito NC ya aplicado. Edición admin de `CANCELADA`: actualiza cabecera/líneas sin impactar stock/CC. |
+| COMP-13 | Restaurar cancelada (`POST /api/compras/:id/restaurar-recibida`, Admin/DEV): `CANCELADA → RECIBIDA`, reaplica stock (y VENTA si histórica) y CC (si no histórica). Si nunca había sido recibida (`fechaRecepcion` nula) y tiene crédito NC, lo vuelve a consumir. |
 
 ---
 
@@ -255,7 +267,7 @@ BORRADOR ──confirmar──► CONFIRMADA
 ### 6.1 Flujo de estados
 
 ```
-BORRADOR ──confirmar──► CONFIRMADA
+BORRADOR ──confirmar──► CONFIRMADA ──anular──► CANCELADA
     │
     └──cancelar──► CANCELADA
 ```
@@ -264,10 +276,20 @@ Estados `DESPACHADA` y `ENTREGADA` existen en el schema y se incluyen en métric
 
 ### 6.2 Formas de pago
 
-- **Contado:** requiere `medioPago`; `estadoPago = PAGADO`; cobranza automática.
-- **Cuenta corriente:** `estadoPago = PENDIENTE`; movimiento `DEBE` en CC del cliente.
+- **Contado:** requiere `medioPago`; `estadoPago = PAGADO`; cobranza automática. Si `medioPago = CHEQUE`, se registra `fechaCobroCheque` en la cobranza auto.
+- **Cuenta corriente:** `estadoPago = PENDIENTE`; movimiento `DEBE` en CC del cliente. Si `limiteCredito` está definido y la venta lo superaría, la API responde `409 CREDITO_EXCEDIDO`; el usuario puede confirmar igualmente con `X-Confirmar-Credito: true` o `confirmarExcesoCredito: true`.
 
-### 6.3 Stock en ventas
+### 6.3 Anulación de venta confirmada
+
+| ID | Regla |
+|----|-------|
+| VTA-AN-01 | Solo `CONFIRMADA` puede anularse (`POST /api/ventas/:id/anular`). |
+| VTA-AN-02 | CC con cobranzas activas aplicadas: bloqueo hasta anular cobranzas. |
+| VTA-AN-03 | Reversión stock append-only: mercadería entra (+), envase recibido sale (−). |
+| VTA-AN-04 | CC: movimiento `HABER` y `cliente.saldo -= total`. |
+| VTA-AN-05 | Contado: anula cobranza auto sin revertir CC (no hubo movimiento CC). |
+
+### 6.4 Stock en ventas
 
 | ID | Regla |
 |----|-------|
@@ -300,8 +322,17 @@ Estados `DESPACHADA` y `ENTREGADA` existen en el schema y se incluyen en métric
 | `AJUSTE` | Manual | ± cantidad; motivo obligatorio |
 | `INVENTARIO` | Manual | Delta = contado − stock actual |
 | `NOTA_CREDITO_PROVEEDOR` | *(histórico)* | Ya no se genera al confirmar NC |
+| `TRANSFERENCIA` | Transferencia entre ubicaciones | − origen, + destino (par de movimientos) |
 
-### 7.3 Filtros
+### 7.3 Transferencias
+
+| ID | Regla |
+|----|-------|
+| TRA-01 | `POST /api/transferencias`: confirmación directa (sin borrador). |
+| TRA-02 | Origen ≠ destino; solo productos mercadería; stock suficiente en origen. |
+| TRA-03 | Número `TRA-NNNN` vía `DocumentoSecuencia`. |
+
+### 7.4 Filtros
 
 Por producto, ubicación y tipo de movimiento (tipos manuales en el desplegable del frontend).
 
@@ -309,10 +340,10 @@ Por producto, ubicación y tipo de movimiento (tipos manuales en el desplegable 
 
 ## 8. Clientes y cobranzas
 
-Sin cambios sustanciales respecto al flujo base:
-
-- Clientes: maestro, CC, código auto `CLI-NNNN`.
-- Cobranzas: manuales con aplicación a ventas pendientes; automáticas en venta al contado.
+- Clientes: maestro, CC, código auto `CLI-NNNN`. UI muestra saldo en rojo si supera `limiteCredito`.
+- Cobranzas: manuales con aplicación a ventas pendientes; automáticas en venta al contado. Estado `ACTIVA` | `ANULADA`.
+- Anulación cobranza (`POST /api/cobranzas/:id/anular`): marca `ANULADA`, movimiento CC `DEBE` al cliente, recalcula `estadoPago` de ventas afectadas (solo cobranzas activas cuentan).
+- Dashboard y caja excluyen cobranzas `ANULADA`.
 - Validaciones de montos, pertenencia de ventas al cliente y actualización de `estadoPago`.
 
 Ver secciones históricas del documento para detalle de reglas `COB-01` … `COB-14` (siguen vigentes).
@@ -398,7 +429,7 @@ Margen bruto % = (Ganancia bruta ÷ Ventas netas de mercadería) × 100
 CPV = Σ (cantidad vendida × costo promedio vigente a la fecha de venta)
 ```
 
-Costo promedio desde compras `RECIBIDA`; fallback `precioCompra` del catálogo. Solo líneas `MERCADERIA` en el CPV. El total facturado (`venta.total`, con IVA) se usa en el KPI de ventas, no en el margen. Ver comentarios en `dashboard.service.ts` para limitaciones.
+Costo promedio desde compras `RECIBIDA`; fallback `precioCompra` del catálogo. Solo líneas `MERCADERIA` en el CPV. El total facturado (`venta.total`, con IVA) se usa en el KPI de ventas, no en el margen. Las **compras históricas** (`esHistorica`) se tratan como vendidas en efectivo el mismo día de `fechaRecepcion`: ventas a `precioVenta` de catálogo y CPV al costo de compra (impactan ventas y ganancia bruta). Ver comentarios en `dashboard.service.ts` para limitaciones.
 
 ### 9.5 Relación compra–venta (catálogo)
 
@@ -433,6 +464,24 @@ Gestión en `/usuarios` (solo `ADMIN`). Seed con `SEED_ADMIN_*` en `.env`.
 
 ---
 
+## 10.1 Registro de actividad
+
+Auditoría **append-only** en tabla `ActividadLog`: quién hizo qué y cuándo.
+
+| Aspecto | Regla |
+|---------|-------|
+| Escritura | Backend en cada operación relevante (login, CRUD, confirmaciones, anulaciones, reset, etc.) |
+| Lectura | Solo rol `DEV` en `/desarrollador` → pestaña **Actividad** (`GET /api/dev/actividad`) |
+| Formato UI | Fecha `dd/mm/aaaa` y hora `HH:mm` (zona `America/Montevideo`) |
+| Usuario | `usuarioNombre` denormalizado al momento del evento |
+| Fallos | Si falla el log, la operación de negocio **no** se revierte |
+| Reset | Los logs **no** se borran al reiniciar módulos transaccionales |
+| Excluido | Contraseñas, tokens y datos sensibles |
+
+Acciones registradas: `LOGIN`, `LOGOUT`, `CREAR`, `MODIFICAR`, `ELIMINAR`, `CONFIRMAR`, `ANULAR`, `CANCELAR`, `SOLICITAR`, `RECIBIR`, `REGISTRAR_PAGO`, `REGISTRAR_COBRO`, `RESET_SISTEMA`.
+
+---
+
 ## 11. Diagrama de impactos al confirmar
 
 ### Compra
@@ -442,7 +491,7 @@ Compra (BORRADOR → SOLICITADA → RECIBIDA)
   ├── Solicitar: descuenta crédito proveedor (si aplica)
   ├── Recibir: MovimientoStock COMPRA (+) por línea MERCADERIA
   ├── Recibir: Producto.precioCompra ← precio línea
-  ├── Recibir: CompraDiferencia (opcional, sin impacto stock aún)
+  ├── Recibir: CompraDiferencia (opcional; faltante/rotura restan stock, sobrante suma)
   └── Recibir: Proveedor.saldoCuentaCorriente += total; movimiento CC DEBE
 
 Pago al proveedor (desde modal cuenta corriente)
@@ -468,24 +517,26 @@ Igual que antes: stock (mercadería ± envase recibido), precios, cobranza autom
 
 | Entidad | Estado |
 |---------|--------|
-| `Transferencia` | Modelo sin módulo |
 | `PagoProveedor` | Pagos desde Caja y cuenta corriente del proveedor |
 | `Presentacion` (tabla) | Compras/ventas usan `Producto` directamente |
 | NC metas / mailing | UI placeholder |
 | Pagos y CC proveedor | Caja (`/caja/pagos`) + modal cuenta corriente en `/proveedores` |
+| PDF documentos | Placeholder en tablas (próximamente) |
 
 ---
 
 ## 13. Reglas pendientes / mejoras
 
-1. Validar `limiteCredito` en ventas a cuenta corriente.
+1. ~~Validar `limiteCredito` en ventas a cuenta corriente.~~ (implementado con override)
 2. Transiciones `DESPACHADA` / `ENTREGADA` en ventas.
-3. Anulación de documentos confirmados con reversión.
+3. ~~Anulación de documentos confirmados con reversión.~~ (venta confirmada, compra recibida, cobranza activa)
 4. ~~Módulo de pagos a proveedores.~~ (parcial: Caja + cuenta corriente)
-5. Transferencias entre ubicaciones.
-6. Numeración transaccional segura.
+5. ~~Transferencias entre ubicaciones.~~
+6. ~~Numeración transaccional segura.~~
 7. NC metas y mailing operativas.
-8. Edición/anulación de cobranzas.
+8. ~~Edición/anulación de cobranzas.~~ (anulación implementada)
+9. Generación real de PDF.
+10. Exposición UI de auditoría `createdBy` / `updatedBy` en detalle de documentos.
 
 ---
 
@@ -501,12 +552,48 @@ Igual que antes: stock (mercadería ± envase recibido), precios, cobranza autom
 | Compras | `/api/compras` | ADMIN |
 | Notas de crédito | `/api/notas-credito-proveedor` | ADMIN |
 | Ventas | `/api/ventas` | ADMIN, USER |
-| Stock | `/api/stock` | movimientos → ADMIN |
-| Clientes | `/api/clientes` | ADMIN |
-| Cobranzas | `/api/cobranzas` | ADMIN, USER |
-| Caja | `/api/caja` | lectura; líneas reparto → ADMIN |
+| Stock | `/api/stock` | movimientos → ADMIN, DEV |
+| Transferencias | `/api/transferencias` | ADMIN, DEV |
+| Clientes | `/api/clientes` | ADMIN, DEV |
+| Cobranzas | `/api/cobranzas` | ADMIN, USER, DEV |
+| Caja | `/api/caja` | lectura; líneas reparto → ADMIN, DEV |
 | Dashboard | `/api/dashboard` | lectura |
+| Desarrollador | `/api/dev` | DEV (reset bloqueado en production; actividad solo lectura) |
 
 ---
 
-*Última actualización: junio 2025.*
+## 15. Alertas por email
+
+Emails vía Nodemailer (Gmail). Envío **instantáneo** en operaciones clave + **resumen semanal** (domingo 20:00) + cron diario de **cheques** en fecha efectiva.
+
+### Configuración
+
+| Variable | Descripción |
+| -------- | ----------- |
+| `ALERTS_ENABLED` | `true` para activar el módulo |
+| `ALERTS_TO` | Destinatarios (coma) |
+| `GOOGLE_EMAIL` / `GOOGLE_PASS` | Cuenta Gmail y contraseña de aplicación |
+| `ALERTS_WEEKLY_CRON` | Resumen semanal (default `0 20 * * 0`) |
+| `ALERTS_CHEQUE_CRON` | Cheques con fecha efectiva hoy (default `0 7 * * *`) |
+| `DASHBOARD_STOCK_UMBRAL` | Umbral para alerta de bajo stock |
+
+### Emails instantáneos
+
+| Evento | Cuándo |
+| ------ | ------ |
+| Venta confirmada | Al confirmar venta (detalle de productos, envases, IVA y totales) |
+| Compra solicitada / recibida / cancelada | En cada transición |
+| NC confirmada | Al confirmar nota de crédito |
+| Bajo stock | Al cruzar por debajo del umbral (venta, compra, movimiento) |
+| Cobranza registrada | Al registrar un cobro (módulo cobranzas o venta contado) |
+| Pago a proveedor registrado | Al registrar un pago en cuenta corriente del proveedor |
+| Cheque cliente acreditado | Día de `fechaCobroCheque` (cron o al registrar si la fecha ya venció) |
+| Cheque proveedor debitado | Día de `fechaCobroCheque` (cron o al registrar si la fecha ya venció) |
+
+### Resumen semanal (domingo 20:00)
+
+Incluye ventas, compras, cobranzas y pagos de la semana ISO actual. Si hay líneas de reparto, muestra el desglose; si no, recordatorio de calcular el reparto de esa semana.
+
+---
+
+*Última actualización: junio 2026.*

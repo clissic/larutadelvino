@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Link, Navigate, useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { NotaCreditoEnvasesForm } from '../components/notas-credito/NotaCreditoEnvasesForm';
 import { PageHeader } from '../components/ui/PagePlaceholder';
 
@@ -8,12 +8,8 @@ type TabNuevaNota = 'envases' | 'metas' | 'mailing';
 export function NotaCreditoNuevaPage() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
-  const proveedorId = searchParams.get('proveedorId') ?? '';
+  const proveedorIdFromUrl = searchParams.get('proveedorId') ?? undefined;
   const [activeTab, setActiveTab] = useState<TabNuevaNota>('envases');
-
-  if (!proveedorId) {
-    return <Navigate to="/notas-credito" replace />;
-  }
 
   return (
     <>
@@ -58,8 +54,7 @@ export function NotaCreditoNuevaPage() {
 
       {activeTab === 'envases' ? (
         <NotaCreditoEnvasesForm
-          initialProveedorId={proveedorId}
-          lockProveedor
+          initialProveedorId={proveedorIdFromUrl}
           embedded
           onCancel={() => navigate('/notas-credito')}
         />

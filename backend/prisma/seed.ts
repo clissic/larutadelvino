@@ -2,6 +2,7 @@ import 'dotenv/config';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { PrismaClient, RolUsuario, TipoProveedor, TipoUbicacion } from '../src/generated/prisma/client';
 import { CATEGORIAS_PRODUCTO } from '../src/categorias/categoria.constants';
+import { TIPOS_SECUENCIA } from '../src/common/documento-secuencia.constants';
 import * as bcrypt from 'bcrypt';
 
 const connectionString = process.env.DATABASE_URL;
@@ -27,6 +28,111 @@ const UBICACIONES_SEED = [
     direccion: 'Paysandú, Uruguay',
   },
 ] as const;
+
+async function extraerMaxNumero(
+  tabla: string,
+  campo: string,
+  prefijo: string,
+): Promise<number> {
+  const filas = await prisma.$queryRawUnsafe<Array<{ valor: string | null }>>(
+    `SELECT MAX("${campo}") as valor FROM "${tabla}"`,
+  );
+
+  const valor = filas[0]?.valor;
+  if (!valor) {
+    return 0;
+  }
+
+  const match = valor.match(new RegExp(`^${prefijo}-(\\d+)$`));
+  return match ? parseInt(match[1], 10) : 0;
+}
+
+async function extraerMaxNotaCredito(
+  prefijo: 'NCE' | 'NCM' | 'NCML',
+): Promise<number> {
+  const notas = await prisma.notaCreditoProveedor.findMany({
+    select: { numero: true },
+  });
+
+  let max = 0;
+  for (const nota of notas) {
+    const match = nota.numero.match(new RegExp(`^${prefijo}-(\\d+)$`));
+    if (match) {
+      max = Math.max(max, parseInt(match[1], 10));
+    }
+  }
+  return max;
+}
+
+async function inicializarSecuenciasDesdeDatos(): Promise<void> {
+  const configs: Array<{
+    tipo: string;
+    tabla: string;
+    campo: string;
+    prefijo: string;
+  }> = [
+    { tipo: TIPOS_SECUENCIA.VENTA, tabla: 'Venta', campo: 'numero', prefijo: 'VEN' },
+    { tipo: TIPOS_SECUENCIA.COMPRA, tabla: 'Compra', campo: 'numero', prefijo: 'COM' },
+    {
+      tipo: TIPOS_SECUENCIA.COBRANZA,
+      tabla: 'Cobranza',
+      campo: 'numeroRecibo',
+      prefijo: 'COB',
+    },
+    {
+      tipo: TIPOS_SECUENCIA.PAGO_PROVEEDOR,
+      tabla: 'PagoProveedor',
+      campo: 'numeroRecibo',
+      prefijo: 'PAG',
+    },
+    {
+      tipo: TIPOS_SECUENCIA.TRANSFERENCIA,
+      tabla: 'Transferencia',
+      campo: 'numero',
+      prefijo: 'TRA',
+    },
+    {
+      tipo: TIPOS_SECUENCIA.CLIENTE,
+      tabla: 'Cliente',
+      campo: 'codigo',
+      prefijo: 'CLI',
+    },
+    {
+      tipo: TIPOS_SECUENCIA.PROVEEDOR,
+      tabla: 'Proveedor',
+      campo: 'codigo',
+      prefijo: 'PROV',
+    },
+  ];
+
+  for (const config of configs) {
+    const max = await extraerMaxNumero(
+      config.tabla,
+      config.campo,
+      config.prefijo,
+    );
+    if (max > 0) {
+      await prisma.documentoSecuencia.upsert({
+        where: { tipo: config.tipo },
+        create: { tipo: config.tipo, ultimoNumero: max },
+        update: { ultimoNumero: { set: Math.max(max, 0) } },
+      });
+    }
+  }
+
+  for (const tipo of ['NCE', 'NCM', 'NCML'] as const) {
+    const max = await extraerMaxNotaCredito(tipo);
+    if (max > 0) {
+      await prisma.documentoSecuencia.upsert({
+        where: { tipo },
+        create: { tipo, ultimoNumero: max },
+        update: { ultimoNumero: { set: max } },
+      });
+    }
+  }
+
+  console.log('  ✓ Secuencias de documentos inicializadas desde datos existentes');
+}
 
 async function migrateLegacyUbicacionesToPaysandu(): Promise<void> {
   const paysandu = await prisma.ubicacion.findFirst({
@@ -102,21 +208,25 @@ async function seedUbicaciones(): Promise<void> {
   }
 }
 
-async function seedAdmin(): Promise<void> {
-  const email = process.env.SEED_ADMIN_EMAIL?.trim();
-  const passwordPlano = process.env.SEED_ADMIN_PASSWORD;
-
+async function seedUsuario(
+  label: string,
+  email: string | undefined,
+  passwordPlano: string | undefined,
+  rol: RolUsuario,
+  nombreDefault: string,
+  apellidoDefault: string,
+): Promise<void> {
   if (!email || !passwordPlano) {
     console.log(
-      '  · Usuario administrador omitido (configurar SEED_ADMIN_EMAIL y SEED_ADMIN_PASSWORD en .env)',
+      `  · Usuario ${label} omitido (configurar variables de entorno en .env)`,
     );
     return;
   }
 
-  const nombre = process.env.SEED_ADMIN_NOMBRE?.trim() || 'Admin';
-  const apellido = process.env.SEED_ADMIN_APELLIDO?.trim() || 'Sistema';
-  const telefono = process.env.SEED_ADMIN_TELEFONO?.trim() || null;
-
+  const nombre = process.env[`SEED_${label}_NOMBRE`]?.trim() || nombreDefault;
+  const apellido =
+    process.env[`SEED_${label}_APELLIDO`]?.trim() || apellidoDefault;
+  const telefono = process.env[`SEED_${label}_TELEFONO`]?.trim() || null;
   const passwordHash = await bcrypt.hash(passwordPlano, 10);
 
   const existente = await prisma.usuario.findUnique({
@@ -131,7 +241,7 @@ async function seedAdmin(): Promise<void> {
         nombre,
         apellido,
         telefono,
-        rol: RolUsuario.ADMIN,
+        rol,
         activo: true,
         deletedAt: null,
       },
@@ -144,23 +254,62 @@ async function seedAdmin(): Promise<void> {
         nombre,
         apellido,
         telefono,
-        rol: RolUsuario.ADMIN,
+        rol,
         activo: true,
       },
     });
   }
 
-  console.log(`  ✓ Usuario administrador: ${email}`);
+  console.log(`  ✓ Usuario ${label.toLowerCase()}: ${email}`);
+}
+
+async function seedAdmin(): Promise<void> {
+  await seedUsuario(
+    'ADMIN',
+    process.env.SEED_ADMIN_EMAIL?.trim(),
+    process.env.SEED_ADMIN_PASSWORD,
+    RolUsuario.ADMIN,
+    'Admin',
+    'Sistema',
+  );
+}
+
+async function seedDev(): Promise<void> {
+  await seedUsuario(
+    'DEV',
+    process.env.SEED_DEV_EMAIL?.trim(),
+    process.env.SEED_DEV_PASSWORD,
+    RolUsuario.DEV,
+    'Dev',
+    'Herramientas',
+  );
 }
 
 async function seedProveedor(): Promise<void> {
   const codigo = 'PROV-0001';
 
   const existente = await prisma.proveedor.findFirst({
-    where: { codigo, deletedAt: null },
+    where: { codigo },
   });
 
   if (existente) {
+    if (existente.deletedAt !== null || !existente.activo) {
+      await prisma.proveedor.update({
+        where: { id: existente.id },
+        data: {
+          deletedAt: null,
+          activo: true,
+          razonSocial: 'Bodega San Juan S.A.',
+          tipo: TipoProveedor.BODEGA,
+          contactoNombre: 'Carlos Méndez',
+          telefono: '2644-123456',
+          email: 'ventas@bodegasanjuan.com',
+        },
+      });
+      console.log(`  ✓ Proveedor restaurado: Bodega San Juan S.A.`);
+      return;
+    }
+
     console.log(`  · Proveedor ya existe: ${existente.razonSocial}`);
     return;
   }
@@ -212,6 +361,12 @@ async function main(): Promise<void> {
 
   console.log('\nUsuario administrador:');
   await seedAdmin();
+
+  console.log('\nUsuario desarrollador:');
+  await seedDev();
+
+  console.log('\nSecuencias de documentos:');
+  await inicializarSecuenciasDesdeDatos();
 
   console.log('\nSeed completado.');
 }

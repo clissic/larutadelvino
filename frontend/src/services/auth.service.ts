@@ -21,6 +21,10 @@ export const authService = {
     return api.post<LoginResponse>('/auth/login', { email, password });
   },
 
+  logout(): Promise<{ message: string }> {
+    return api.post<{ message: string }>('/auth/logout', {});
+  },
+
   me(): Promise<AuthUser> {
     return api.get<AuthUser>('/auth/me');
   },

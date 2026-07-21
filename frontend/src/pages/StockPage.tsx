@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { MovimientoFormModal } from '../components/stock/MovimientoFormModal';
 import { MovimientosTable } from '../components/stock/MovimientosTable';
 import { StockActualTable } from '../components/stock/StockActualTable';
+import { TransferenciasPanel } from '../components/stock/TransferenciasPanel';
 import { PageHeader } from '../components/ui/PagePlaceholder';
 import { useAuth } from '../context/AuthContext';
 import { canWriteCatalogo } from '../lib/permissions';
@@ -31,8 +32,16 @@ export function StockPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
+  const [movementToEdit, setMovementToEdit] = useState<MovimientoStockItem | null>(
+    null,
+  );
+  const [movementToDelete, setMovementToDelete] =
+    useState<MovimientoStockItem | null>(null);
   const [saving, setSaving] = useState(false);
-  const [activeTab, setActiveTab] = useState<'actual' | 'movimientos'>('actual');
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [activeTab, setActiveTab] = useState<
+    'actual' | 'movimientos' | 'transferencias'
+  >('actual');
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -64,12 +73,14 @@ export function StockPage() {
     void loadData();
   }, [loadData]);
 
-  async function handleCreateMovimiento(payload: MovimientoPayload) {
+  async function handleCreateMovimiento(payloads: MovimientoPayload[]) {
     setSaving(true);
     setError(null);
 
     try {
-      await stockService.createMovimiento(payload);
+      for (const payload of payloads) {
+        await stockService.createMovimiento(payload);
+      }
       setModalOpen(false);
       await loadData();
       setActiveTab('movimientos');
@@ -81,6 +92,61 @@ export function StockPage() {
       );
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function handleUpdateMovimiento(id: string, payload: MovimientoPayload) {
+    setSaving(true);
+    setError(null);
+
+    try {
+      await stockService.updateMovimiento(id, payload);
+      setMovementToEdit(null);
+      await loadData();
+      setActiveTab('movimientos');
+    } catch (err) {
+      setError(
+        err instanceof ApiError
+          ? err.message
+          : 'No se pudo modificar el movimiento',
+      );
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleDeleteMovimiento() {
+    if (!movementToDelete) {
+      return;
+    }
+
+    setDeletingId(movementToDelete.id);
+    setError(null);
+
+    try {
+      await stockService.deleteMovimiento(movementToDelete.id);
+      setMovementToDelete(null);
+      await loadData();
+    } catch (err) {
+      setError(
+        err instanceof ApiError
+          ? err.message
+          : 'No se pudo eliminar el movimiento',
+      );
+    } finally {
+      setDeletingId(null);
+    }
+  }
+
+  function openCreateModal() {
+    setMovementToEdit(null);
+    setModalOpen(true);
+  }
+
+  function closeMovimientoModal() {
+    if (!saving) {
+      setModalOpen(false);
+      setMovementToEdit(null);
     }
   }
 
@@ -101,7 +167,7 @@ export function StockPage() {
           <button
             type="button"
             className="btn btn-primary"
-            onClick={() => setModalOpen(true)}
+            onClick={openCreateModal}
             disabled={productos.length === 0 || ubicaciones.length === 0}
           >
             <i className="bi bi-plus-lg me-2" />
@@ -200,6 +266,15 @@ export function StockPage() {
             Movimientos
           </button>
         </li>
+        <li className="nav-item">
+          <button
+            type="button"
+            className={`nav-link ${activeTab === 'transferencias' ? 'active' : ''}`}
+            onClick={() => setActiveTab('transferencias')}
+          >
+            Transferencias
+          </button>
+        </li>
       </ul>
 
       {loading ? (
@@ -210,22 +285,89 @@ export function StockPage() {
         </div>
       ) : activeTab === 'actual' ? (
         <StockActualTable items={stockActual} />
+      ) : activeTab === 'movimientos' ? (
+        <MovimientosTable
+          movimientos={movimientos}
+          canEdit={canEdit}
+          onEdit={(movimiento) => {
+            setMovementToEdit(movimiento);
+            setModalOpen(false);
+          }}
+          onDelete={setMovementToDelete}
+          deletingId={deletingId}
+        />
       ) : (
-        <MovimientosTable movimientos={movimientos} />
+        <TransferenciasPanel
+          productos={productos}
+          ubicaciones={ubicaciones}
+          canEdit={canEdit}
+        />
       )}
 
       <MovimientoFormModal
-        show={modalOpen}
+        show={modalOpen || movementToEdit !== null}
         productos={productos}
         ubicaciones={ubicaciones}
         saving={saving}
-        onClose={() => {
-          if (!saving) {
-            setModalOpen(false);
-          }
-        }}
+        movementToEdit={movementToEdit}
+        onClose={closeMovimientoModal}
         onSubmit={handleCreateMovimiento}
+        onSubmitEdit={handleUpdateMovimiento}
       />
+
+      {movementToDelete ? (
+        <>
+          <div className="modal-backdrop fade show" />
+          <div className="modal fade show d-block" tabIndex={-1} role="dialog">
+            <div className="modal-dialog modal-dialog-centered">
+              <div className="modal-content">
+                <div className="modal-header">
+                  <h2 className="modal-title h5">Eliminar movimiento</h2>
+                  <button
+                    type="button"
+                    className="btn-close"
+                    onClick={() =>
+                      !deletingId && setMovementToDelete(null)
+                    }
+                    disabled={Boolean(deletingId)}
+                    aria-label="Cerrar"
+                  />
+                </div>
+                <div className="modal-body">
+                  <p className="mb-2">
+                    ¿Eliminar el movimiento de{' '}
+                    <strong>{movementToDelete.productoNombre}</strong> en{' '}
+                    <strong>{movementToDelete.ubicacionNombre}</strong>?
+                  </p>
+                  <p className="text-muted mb-0">
+                    Se revertirá el impacto en stock (
+                    {movementToDelete.cantidad > 0 ? 'restará' : 'sumará'}{' '}
+                    {Math.abs(movementToDelete.cantidad)} unidades).
+                  </p>
+                </div>
+                <div className="modal-footer">
+                  <button
+                    type="button"
+                    className="btn btn-outline-secondary"
+                    onClick={() => setMovementToDelete(null)}
+                    disabled={Boolean(deletingId)}
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-danger"
+                    onClick={() => void handleDeleteMovimiento()}
+                    disabled={Boolean(deletingId)}
+                  >
+                    {deletingId ? 'Eliminando...' : 'Eliminar'}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </>
+      ) : null}
     </>
   );
 }

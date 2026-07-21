@@ -1,16 +1,27 @@
 import type { Cobranza } from '../../types/cobranza';
 import {
+  ESTADO_COBRANZA_LABELS,
   formatFecha,
   formatMoneda,
   labelMedioPago,
 } from '../../types/cobranza';
+import { solicitarPdf } from '../../utils/pdf-placeholder';
 
 interface CobranzasTableProps {
   cobranzas: Cobranza[];
+  canEdit?: boolean;
   onView?: (cobranza: Cobranza) => void;
+  onAnular?: (cobranza: Cobranza) => void;
+  anulandoId?: string | null;
 }
 
-export function CobranzasTable({ cobranzas, onView }: CobranzasTableProps) {
+export function CobranzasTable({
+  cobranzas,
+  canEdit = false,
+  onView,
+  onAnular,
+  anulandoId,
+}: CobranzasTableProps) {
   if (cobranzas.length === 0) {
     return (
       <div className="card border-0 shadow-sm app-data-table-card">
@@ -45,16 +56,54 @@ export function CobranzasTable({ cobranzas, onView }: CobranzasTableProps) {
                 <td>{labelMedioPago(cobranza.medioPago)}</td>
                 <td className="text-end">{formatMoneda(cobranza.montoTotal)}</td>
                 <td className="text-end">
-                  {onView ? (
+                  <div className="btn-group btn-group-sm">
+                    {onView ? (
+                      <button
+                        type="button"
+                        className="btn btn-outline-secondary"
+                        onClick={() => onView(cobranza)}
+                        title="Ver"
+                      >
+                        <i className="bi bi-eye" />
+                      </button>
+                    ) : null}
+                    {(!cobranza.estado || cobranza.estado === 'ACTIVA') &&
+                    canEdit &&
+                    onAnular ? (
+                      <button
+                        type="button"
+                        className="btn btn-outline-danger"
+                        title="Anular"
+                        disabled={anulandoId === cobranza.id}
+                        onClick={() => onAnular(cobranza)}
+                      >
+                        {anulandoId === cobranza.id ? (
+                          <span
+                            className="spinner-border spinner-border-sm"
+                            role="status"
+                            aria-hidden="true"
+                          />
+                        ) : (
+                          <i className="bi bi-x-circle" />
+                        )}
+                      </button>
+                    ) : null}
                     <button
                       type="button"
-                      className="btn btn-sm btn-outline-secondary"
-                      onClick={() => onView(cobranza)}
+                      className="btn btn-outline-secondary"
+                      title="Descargar PDF"
+                      onClick={() =>
+                        solicitarPdf(
+                          'cobranza',
+                          cobranza.estado
+                            ? ESTADO_COBRANZA_LABELS[cobranza.estado]
+                            : undefined,
+                        )
+                      }
                     >
-                      <i className="bi bi-eye me-1" />
-                      Ver
+                      <i className="bi bi-file-earmark-pdf" />
                     </button>
-                  ) : null}
+                  </div>
                 </td>
               </tr>
             ))}

@@ -62,6 +62,10 @@ export class CreateProductoDto {
 
   @IsBoolean()
   @IsOptional()
+  envaseRetornable?: boolean;
+
+  @IsBoolean()
+  @IsOptional()
   activo?: boolean;
 
   @IsUUID()

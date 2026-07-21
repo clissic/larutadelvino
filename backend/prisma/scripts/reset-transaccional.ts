@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { PrismaClient } from '../../src/generated/prisma/client';
+import { resetTransaccionalCompleto } from '../../src/dev/dev-reset.operations';
 
 const connectionString = process.env.DATABASE_URL;
 
@@ -29,78 +30,14 @@ async function main(): Promise<void> {
 
   console.log('Iniciando reset de datos transaccionales...\n');
 
-  const deleted = await prisma.$transaction(async (tx) => {
-    const counts = {
-      cobranzaAplicacion: (
-        await tx.cobranzaAplicacion.deleteMany()
-      ).count,
-      cobranza: (await tx.cobranza.deleteMany()).count,
-      pagoProveedorAplicacion: (
-        await tx.pagoProveedorAplicacion.deleteMany()
-      ).count,
-      pagoProveedor: (await tx.pagoProveedor.deleteMany()).count,
-      repartoGananciaLinea: (
-        await tx.repartoGananciaLinea.deleteMany()
-      ).count,
-      movimientoCuentaCorriente: (
-        await tx.movimientoCuentaCorriente.deleteMany()
-      ).count,
-      movimientoStock: (await tx.movimientoStock.deleteMany()).count,
-      transferenciaDetalle: (
-        await tx.transferenciaDetalle.deleteMany()
-      ).count,
-      transferencia: (await tx.transferencia.deleteMany()).count,
-      notaCreditoProveedorDetalle: (
-        await tx.notaCreditoProveedorDetalle.deleteMany()
-      ).count,
-      notaCreditoProveedor: (
-        await tx.notaCreditoProveedor.deleteMany()
-      ).count,
-      compraDetalle: (await tx.compraDetalle.deleteMany()).count,
-      compraDiferencia: (await tx.compraDiferencia.deleteMany()).count,
-      compra: (await tx.compra.deleteMany()).count,
-      ventaDetalle: (await tx.ventaDetalle.deleteMany()).count,
-      venta: (await tx.venta.deleteMany()).count,
-      resumenMensual: (await tx.resumenMensual.deleteMany()).count,
-    };
+  const deleted = await prisma.$transaction(async (tx) =>
+    resetTransaccionalCompleto(tx),
+  );
 
-    const clientesReset = (
-      await tx.cliente.updateMany({
-        data: { saldoCuentaCorriente: 0 },
-      })
-    ).count;
-
-    const proveedoresReset = (
-      await tx.proveedor.updateMany({
-        data: { saldoCuentaCorriente: 0, credito: 0 },
-      })
-    ).count;
-
-    return { ...counts, clientesReset, proveedoresReset };
-  });
-
-  console.log('Filas eliminadas:');
-  console.log(`  · CobranzaAplicacion:           ${deleted.cobranzaAplicacion}`);
-  console.log(`  · Cobranza:                     ${deleted.cobranza}`);
-  console.log(`  · PagoProveedorAplicacion:      ${deleted.pagoProveedorAplicacion}`);
-  console.log(`  · PagoProveedor:                ${deleted.pagoProveedor}`);
-  console.log(`  · RepartoGananciaLinea:         ${deleted.repartoGananciaLinea}`);
-  console.log(`  · MovimientoCuentaCorriente:     ${deleted.movimientoCuentaCorriente}`);
-  console.log(`  · MovimientoStock:              ${deleted.movimientoStock}`);
-  console.log(`  · TransferenciaDetalle:         ${deleted.transferenciaDetalle}`);
-  console.log(`  · Transferencia:                ${deleted.transferencia}`);
-  console.log(`  · NotaCreditoProveedorDetalle:  ${deleted.notaCreditoProveedorDetalle}`);
-  console.log(`  · NotaCreditoProveedor:         ${deleted.notaCreditoProveedor}`);
-  console.log(`  · CompraDetalle:                ${deleted.compraDetalle}`);
-  console.log(`  · CompraDiferencia:             ${deleted.compraDiferencia}`);
-  console.log(`  · Compra:                       ${deleted.compra}`);
-  console.log(`  · VentaDetalle:                 ${deleted.ventaDetalle}`);
-  console.log(`  · Venta:                        ${deleted.venta}`);
-  console.log(`  · ResumenMensual:               ${deleted.resumenMensual}`);
-
-  console.log('\nSaldos reseteados:');
-  console.log(`  · Clientes (saldo CC → 0):      ${deleted.clientesReset}`);
-  console.log(`  · Proveedores (saldo + crédito): ${deleted.proveedoresReset}`);
+  console.log('Filas afectadas:');
+  for (const [clave, valor] of Object.entries(deleted)) {
+    console.log(`  · ${clave}: ${valor}`);
+  }
 
   const [productos, clientes, proveedores, usuarios, movStock] =
     await Promise.all([

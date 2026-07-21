@@ -1,10 +1,12 @@
-import { Body, Controller, Get, Post, Query } from '@nestjs/common';
-import { Roles } from '../auth/decorators/auth.decorators';
+import { Body, Controller, Delete, Get, Param, Patch, Post, Query } from '@nestjs/common';
+import { Roles, CurrentUser } from '../auth/decorators/auth.decorators';
 import { ROLES_WRITE_CATALOGO } from '../auth/permissions';
+import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
 import {
   CreateMovimientoStockDto,
   MovimientosQueryDto,
   StockQueryDto,
+  UpdateMovimientoStockDto,
 } from './dto/stock.dto';
 import { StockService } from './stock.service';
 
@@ -29,7 +31,29 @@ export class StockController {
 
   @Roles(...ROLES_WRITE_CATALOGO)
   @Post('movimientos')
-  createMovimiento(@Body() dto: CreateMovimientoStockDto) {
-    return this.stockService.createMovimiento(dto);
+  createMovimiento(
+    @Body() dto: CreateMovimientoStockDto,
+    @CurrentUser() user: JwtPayload,
+  ) {
+    return this.stockService.createMovimiento(dto, user.sub);
+  }
+
+  @Roles(...ROLES_WRITE_CATALOGO)
+  @Patch('movimientos/:id')
+  updateMovimiento(
+    @Param('id') id: string,
+    @Body() dto: UpdateMovimientoStockDto,
+    @CurrentUser() user: JwtPayload,
+  ) {
+    return this.stockService.updateMovimiento(id, dto, user.sub);
+  }
+
+  @Roles(...ROLES_WRITE_CATALOGO)
+  @Delete('movimientos/:id')
+  deleteMovimiento(
+    @Param('id') id: string,
+    @CurrentUser() user: JwtPayload,
+  ) {
+    return this.stockService.deleteMovimiento(id, user.sub);
   }
 }

@@ -36,6 +36,20 @@ export type MovimientoContraparte = {
   detalle: string | null;
 };
 
+const TIPOS_MOVIMIENTO_EDITABLES: TipoMovimientoStock[] = [
+  TipoMovimientoStock.COMPRA,
+  TipoMovimientoStock.VENTA,
+  TipoMovimientoStock.AJUSTE,
+  TipoMovimientoStock.INVENTARIO,
+];
+
+export function esMovimientoEditable(
+  tipo: TipoMovimientoStock,
+  referenciaId: string | null,
+): boolean {
+  return referenciaId === null && TIPOS_MOVIMIENTO_EDITABLES.includes(tipo);
+}
+
 export function mapMovimiento(
   movimiento: MovimientoRaw,
   contraparte?: MovimientoContraparte | null,
@@ -58,6 +72,7 @@ export function mapMovimiento(
     referenciaId: movimiento.referenciaId,
     contraparteNombre: contraparte?.razonSocial ?? null,
     contraparteDetalle: contraparte?.detalle ?? null,
+    esEditable: esMovimientoEditable(movimiento.tipo, movimiento.referenciaId),
     createdAt: movimiento.createdAt,
   };
 }
@@ -78,6 +93,7 @@ export function labelTipoMovimiento(tipo: TipoMovimientoStock): string {
     [TipoMovimientoStock.AJUSTE]: 'Ajuste',
     [TipoMovimientoStock.INVENTARIO]: 'Inventario',
     [TipoMovimientoStock.NOTA_CREDITO_PROVEEDOR]: 'Nota de crédito',
+    [TipoMovimientoStock.TRANSFERENCIA]: 'Transferencia',
   };
 
   return labels[tipo];

@@ -7,6 +7,7 @@ import {
   formatMoneda,
   notaCreditoDetallePath,
 } from '../../types/nota-credito-proveedor';
+import { solicitarPdf } from '../../utils/pdf-placeholder';
 
 const PAGE_SIZE = 10;
 
@@ -73,12 +74,22 @@ export function NotasCreditoTable({ notas, canEdit }: NotasCreditoTableProps) {
                 <td>{nota.ubicacionNombre ?? '—'}</td>
                 <td className="text-end">{formatMoneda(nota.total)}</td>
                 <td className="text-end">
-                  <Link
-                    to={notaCreditoDetallePath(nota.tipo, nota.id)}
-                    className="btn btn-sm btn-outline-primary"
-                  >
-                    {canEdit && nota.estado === 'BORRADOR' ? 'Editar' : 'Ver'}
-                  </Link>
+                  <div className="btn-group btn-group-sm">
+                    <Link
+                      to={notaCreditoDetallePath(nota.tipo, nota.id)}
+                      className="btn btn-outline-primary"
+                    >
+                      {canEdit && nota.estado === 'BORRADOR' ? 'Editar' : 'Ver'}
+                    </Link>
+                    <button
+                      type="button"
+                      className="btn btn-outline-secondary"
+                      title="Descargar PDF"
+                      onClick={() => solicitarPdf('nota-credito', nota.estado)}
+                    >
+                      <i className="bi bi-file-earmark-pdf" />
+                    </button>
+                  </div>
                 </td>
               </tr>
             ))}

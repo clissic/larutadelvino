@@ -5,6 +5,8 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import * as bcrypt from 'bcrypt';
+import { AccionActividad, EntidadActividad } from '../generated/prisma/client';
+import { ActividadLogService } from '../common/actividad-log.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { CreateUsuarioDto, UpdateUsuarioDto } from './dto/usuario.dto';
 import { mapUsuario, usuarioSelect } from './usuarios.mapper';
@@ -13,7 +15,10 @@ import { mapUsuario, usuarioSelect } from './usuarios.mapper';
 export class UsuariosService {
   private readonly saltRounds = 10;
 
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly actividadLog: ActividadLogService,
+  ) {}
 
   async findAll() {
     const usuarios = await this.prisma.usuario.findMany({
@@ -38,7 +43,7 @@ export class UsuariosService {
     return mapUsuario(usuario);
   }
 
-  async create(dto: CreateUsuarioDto) {
+  async create(dto: CreateUsuarioDto, actorUserId?: string) {
     await this.ensureEmailDisponible(dto.email);
 
     const passwordHash = await bcrypt.hash(dto.password, this.saltRounds);
@@ -53,6 +58,14 @@ export class UsuariosService {
         rol: dto.rol,
       },
       select: usuarioSelect,
+    });
+
+    void this.actividadLog.registrarDesdeUsuario(actorUserId, {
+      accion: AccionActividad.CREAR,
+      entidad: EntidadActividad.USUARIO,
+      entidadId: usuario.id,
+      referencia: usuario.email,
+      detalle: `Usuario creado: ${usuario.nombre} ${usuario.apellido} (${usuario.rol})`,
     });
 
     return mapUsuario(usuario);
@@ -102,6 +115,24 @@ export class UsuariosService {
       select: usuarioSelect,
     });
 
+    void this.actividadLog.registrarDesdeUsuario(currentUserId, {
+      accion: AccionActividad.MODIFICAR,
+      entidad: EntidadActividad.USUARIO,
+      entidadId: usuario.id,
+      referencia: usuario.email,
+      detalle: `Usuario actualizado: ${usuario.nombre} ${usuario.apellido} (${usuario.rol})`,
+    });
+
+    if (dto.password) {
+      void this.actividadLog.registrarDesdeUsuario(currentUserId, {
+        accion: AccionActividad.MODIFICAR,
+        entidad: EntidadActividad.USUARIO,
+        entidadId: usuario.id,
+        referencia: usuario.email,
+        detalle: `Se actualizo la contraseña del usuario ${usuario.email}`,
+      });
+    }
+
     return mapUsuario(usuario);
   }
 
@@ -112,12 +143,26 @@ export class UsuariosService {
 
     await this.findOne(id);
 
-    await this.prisma.usuario.update({
+    const usuario = await this.prisma.usuario.update({
       where: { id },
       data: {
         activo: false,
         deletedAt: new Date(),
       },
+      select: {
+        id: true,
+        email: true,
+        nombre: true,
+        apellido: true,
+      },
+    });
+
+    void this.actividadLog.registrarDesdeUsuario(currentUserId, {
+      accion: AccionActividad.ELIMINAR,
+      entidad: EntidadActividad.USUARIO,
+      entidadId: usuario.id,
+      referencia: usuario.email,
+      detalle: `Usuario eliminado: ${usuario.nombre} ${usuario.apellido}`,
     });
   }
 

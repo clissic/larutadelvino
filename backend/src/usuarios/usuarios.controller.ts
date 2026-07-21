@@ -32,8 +32,8 @@ export class UsuariosController {
 
   @Roles(...ROLES_MANAGE_USUARIOS)
   @Post()
-  create(@Body() dto: CreateUsuarioDto) {
-    return this.usuariosService.create(dto);
+  create(@Body() dto: CreateUsuarioDto, @CurrentUser() user: JwtPayload) {
+    return this.usuariosService.create(dto, user.sub);
   }
 
   @Roles(...ROLES_MANAGE_USUARIOS)

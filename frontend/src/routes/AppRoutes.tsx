@@ -20,6 +20,8 @@ import { VentaFormPage } from '../pages/VentaFormPage';
 import { VentasPage } from '../pages/VentasPage';
 import { ProtectedRoute } from './ProtectedRoute';
 import { AdminRoute } from './AdminRoute';
+import { DevRoute } from './DevRoute';
+import { DesarrolladorPage } from '../pages/DesarrolladorPage';
 
 export function AppRoutes() {
   return (
@@ -57,6 +59,9 @@ export function AppRoutes() {
           <Route path="cobranzas" element={<Navigate to="/caja/cobranzas" replace />} />
           <Route element={<AdminRoute />}>
             <Route path="usuarios" element={<UsuariosPage />} />
+          </Route>
+          <Route element={<DevRoute />}>
+            <Route path="desarrollador/*" element={<DesarrolladorPage />} />
           </Route>
           <Route path="*" element={<Navigate to="/" replace />} />
         </Route>

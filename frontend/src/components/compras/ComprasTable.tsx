@@ -7,6 +7,7 @@ import {
   formatFecha,
   formatMoneda,
 } from '../../types/compra';
+import { solicitarPdf } from '../../utils/pdf-placeholder';
 
 const PAGE_SIZE = 10;
 
@@ -14,9 +15,17 @@ interface ComprasTableProps {
   compras: Compra[];
   canEdit: boolean;
   onDelete?: (compra: Compra) => void;
+  onAnular?: (compra: Compra) => void;
+  anulandoId?: string | null;
 }
 
-export function ComprasTable({ compras, canEdit, onDelete }: ComprasTableProps) {
+export function ComprasTable({
+  compras,
+  canEdit,
+  onDelete,
+  onAnular,
+  anulandoId,
+}: ComprasTableProps) {
   const [currentPage, setCurrentPage] = useState(1);
 
   const totalPages = Math.max(1, Math.ceil(compras.length / PAGE_SIZE));
@@ -72,39 +81,75 @@ export function ComprasTable({ compras, canEdit, onDelete }: ComprasTableProps) 
                 <td>{compra.proveedorNombre}</td>
                 <td>{compra.ubicacionDestinoNombre}</td>
                 <td>
-                  <span className={`badge ${ESTADO_COMPRA_BADGE[compra.estado]}`}>
-                    {ESTADO_COMPRA_LABELS[compra.estado]}
-                  </span>
+                  <div className="d-flex flex-wrap gap-1">
+                    <span className={`badge ${ESTADO_COMPRA_BADGE[compra.estado]}`}>
+                      {ESTADO_COMPRA_LABELS[compra.estado]}
+                    </span>
+                    {compra.esHistorica ? (
+                      <span className="badge text-bg-info">Histórica</span>
+                    ) : null}
+                  </div>
                 </td>
                 <td className="text-end">{formatMoneda(compra.total)}</td>
                 <td className="text-end">
-                  {compra.estado === 'BORRADOR' && canEdit ? (
-                    <div className="btn-group btn-group-sm">
+                  <div className="btn-group btn-group-sm">
+                    {compra.estado === 'BORRADOR' && canEdit ? (
+                      <>
+                        <Link
+                          to={`/compras/${compra.id}`}
+                          className="btn btn-outline-primary"
+                          title="Editar"
+                        >
+                          <i className="bi bi-pencil" />
+                        </Link>
+                        <button
+                          type="button"
+                          className="btn btn-outline-danger"
+                          onClick={() => onDelete?.(compra)}
+                          title="Eliminar"
+                        >
+                          <i className="bi bi-trash" />
+                        </button>
+                      </>
+                    ) : (
                       <Link
                         to={`/compras/${compra.id}`}
-                        className="btn btn-outline-primary"
-                        title="Editar"
+                        className="btn btn-outline-secondary"
+                        title="Ver"
                       >
-                        <i className="bi bi-pencil" />
+                        <i className="bi bi-eye" />
                       </Link>
+                    )}
+                    {compra.estado === 'RECIBIDA' && canEdit && onAnular ? (
                       <button
                         type="button"
                         className="btn btn-outline-danger"
-                        onClick={() => onDelete?.(compra)}
-                        title="Eliminar"
+                        title="Anular"
+                        disabled={anulandoId === compra.id}
+                        onClick={() => onAnular(compra)}
                       >
-                        <i className="bi bi-trash" />
+                        {anulandoId === compra.id ? (
+                          <span
+                            className="spinner-border spinner-border-sm"
+                            role="status"
+                            aria-hidden="true"
+                          />
+                        ) : (
+                          <i className="bi bi-x-circle" />
+                        )}
                       </button>
-                    </div>
-                  ) : (
-                    <Link
-                      to={`/compras/${compra.id}`}
-                      className="btn btn-sm btn-outline-secondary"
+                    ) : null}
+                    <button
+                      type="button"
+                      className="btn btn-outline-secondary"
+                      title="Descargar PDF"
+                      onClick={() =>
+                        solicitarPdf('compra', ESTADO_COMPRA_LABELS[compra.estado])
+                      }
                     >
-                      <i className="bi bi-eye me-1" />
-                      Ver
-                    </Link>
-                  )}
+                      <i className="bi bi-file-earmark-pdf" />
+                    </button>
+                  </div>
                 </td>
               </tr>
             ))}

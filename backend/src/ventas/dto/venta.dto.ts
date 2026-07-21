@@ -137,4 +137,15 @@ export class ConfirmarVentaDto {
   @IsEnum(MedioPago)
   @IsOptional()
   medioPago?: MedioPago;
+
+  @ValidateIf(
+    (dto: ConfirmarVentaDto) =>
+      dto.formaPago === FormaPagoVenta.CONTADO && dto.medioPago === MedioPago.CHEQUE,
+  )
+  @IsDateString()
+  @IsOptional()
+  fechaCobroCheque?: string;
+
+  @IsOptional()
+  confirmarExcesoCredito?: boolean;
 }

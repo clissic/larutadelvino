@@ -5,15 +5,12 @@ import {
   formatMoneda,
   formatFecha,
 } from '../../types/cobranza';
+import { todayIsoDate } from '../../utils/fecha';
 
 interface AplicacionForm {
   ventaId: string;
   selected: boolean;
   monto: string;
-}
-
-function todayIsoDate(): string {
-  return new Date().toISOString().slice(0, 10);
 }
 
 interface CobranzaFormModalProps {

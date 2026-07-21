@@ -4,6 +4,7 @@ export interface NavItem {
   icon: string;
   end?: boolean;
   adminOnly?: boolean;
+  devOnly?: boolean;
 }
 
 export const NAV_ITEMS: NavItem[] = [
@@ -17,4 +18,10 @@ export const NAV_ITEMS: NavItem[] = [
   { path: '/stock', label: 'Stock', icon: 'bi-boxes' },
   { path: '/caja', label: 'Caja', icon: 'bi-safe' },
   { path: '/usuarios', label: 'Usuarios', icon: 'bi-person-gear', adminOnly: true },
+  {
+    path: '/desarrollador',
+    label: 'Desarrollador',
+    icon: 'bi-code-slash',
+    devOnly: true,
+  },
 ];

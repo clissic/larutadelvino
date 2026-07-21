@@ -20,5 +20,11 @@ interface Window {
         options?: { content?: string; trigger?: string; placement?: string },
       ): { dispose(): void };
     };
+    Toast: {
+      getOrCreateInstance(
+        element: Element,
+        options?: { delay?: number },
+      ): { show(): void };
+    };
   };
 }

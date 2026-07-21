@@ -4,9 +4,16 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { Prisma, TipoProveedor } from '../generated/prisma/client';
+import {
+  AccionActividad,
+  EntidadActividad,
+  Prisma,
+  TipoProveedor,
+} from '../generated/prisma/client';
+import { ActividadLogService } from '../common/actividad-log.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { CategoriasService } from '../categorias/categorias.service';
+import { withAudit, withUpdatedBy } from '../common/audit.utils';
 import { isCategoriaBotellas } from '../categorias/categoria.constants';
 import { CreateProductoDto } from './dto/create-producto.dto';
 import { UpdateProductoDto } from './dto/update-producto.dto';
@@ -21,6 +28,7 @@ export class ProductosService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly categoriasService: CategoriasService,
+    private readonly actividadLog: ActividadLogService,
   ) {}
 
   async findAll() {
@@ -46,7 +54,7 @@ export class ProductosService {
     return mapProducto(producto);
   }
 
-  async create(dto: CreateProductoDto) {
+  async create(dto: CreateProductoDto, userId?: string) {
     await this.ensureCodigoDisponible(dto.codigo);
     await this.ensureProveedorBodega(dto.proveedorId);
     await this.categoriasService.ensureCategoriaActiva(dto.categoriaId);
@@ -71,16 +79,26 @@ export class ProductosService {
         precioCompra: dto.precioCompra,
         precioVenta: dto.precioVenta,
         precioDeposito: dto.precioDeposito ?? null,
+        envaseRetornable: dto.envaseRetornable ?? true,
         activo: dto.activo ?? true,
         categoriaId: dto.categoriaId,
+        ...withAudit(userId),
       },
       select: productoSelect,
+    });
+
+    void this.actividadLog.registrarDesdeUsuario(userId, {
+      accion: AccionActividad.CREAR,
+      entidad: EntidadActividad.PRODUCTO,
+      entidadId: producto.id,
+      referencia: producto.codigo,
+      detalle: `Producto creado: ${producto.codigo} - ${producto.nombre}`,
     });
 
     return mapProducto(producto);
   }
 
-  async update(id: string, dto: UpdateProductoDto) {
+  async update(id: string, dto: UpdateProductoDto, userId?: string) {
     const actual = await this.findOne(id);
 
     if (dto.codigo) {
@@ -139,10 +157,20 @@ export class ProductosService {
             dto.precioDeposito !== undefined
               ? dto.precioDeposito ?? null
               : undefined,
+          envaseRetornable: dto.envaseRetornable,
           activo: dto.activo,
           categoriaId: dto.categoriaId,
+          ...withUpdatedBy(userId),
         },
         select: productoSelect,
+      });
+
+      void this.actividadLog.registrarDesdeUsuario(userId, {
+        accion: AccionActividad.MODIFICAR,
+        entidad: EntidadActividad.PRODUCTO,
+        entidadId: producto.id,
+        referencia: producto.codigo,
+        detalle: `Producto actualizado: ${producto.codigo} - ${producto.nombre}`,
       });
 
       return mapProducto(producto);
@@ -151,12 +179,20 @@ export class ProductosService {
     }
   }
 
-  async remove(id: string) {
-    await this.findOne(id);
+  async remove(id: string, userId?: string) {
+    const producto = await this.findOne(id);
 
     await this.prisma.producto.update({
       where: { id },
       data: { deletedAt: new Date(), activo: false },
+    });
+
+    void this.actividadLog.registrarDesdeUsuario(userId, {
+      accion: AccionActividad.ELIMINAR,
+      entidad: EntidadActividad.PRODUCTO,
+      entidadId: producto.id,
+      referencia: producto.codigo,
+      detalle: `Producto eliminado: ${producto.codigo} - ${producto.nombre}`,
     });
 
     return { message: 'Producto eliminado correctamente' };

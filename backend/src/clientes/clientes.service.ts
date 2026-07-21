@@ -3,7 +3,15 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { Prisma } from '../generated/prisma/client';
+import {
+  AccionActividad,
+  EntidadActividad,
+  Prisma,
+} from '../generated/prisma/client';
+import { ActividadLogService } from '../common/actividad-log.service';
+import { withAudit, withUpdatedBy } from '../common/audit.utils';
+import { DocumentoSecuenciaService } from '../common/documento-secuencia.service';
+import { TIPOS_SECUENCIA } from '../common/documento-secuencia.constants';
 import { PrismaService } from '../prisma/prisma.service';
 import { CreateClienteDto } from './dto/create-cliente.dto';
 import { UpdateClienteDto } from './dto/update-cliente.dto';
@@ -11,7 +19,11 @@ import { clienteSelect, mapCliente } from './clientes.mapper';
 
 @Injectable()
 export class ClientesService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly documentoSecuenciaService: DocumentoSecuenciaService,
+    private readonly actividadLog: ActividadLogService,
+  ) {}
 
   async findAll() {
     const clientes = await this.prisma.cliente.findMany({
@@ -36,12 +48,14 @@ export class ClientesService {
     return mapCliente(cliente);
   }
 
-  async create(dto: CreateClienteDto) {
+  async create(dto: CreateClienteDto, userId?: string) {
     if (dto.rut) {
       await this.ensureRutDisponible(dto.rut);
     }
 
-    const codigo = await this.generateCodigo();
+    const codigo = await this.documentoSecuenciaService.siguienteNumero(
+      TIPOS_SECUENCIA.CLIENTE,
+    );
 
     const cliente = await this.prisma.cliente.create({
       data: {
@@ -54,14 +68,23 @@ export class ClientesService {
         email: dto.email?.trim() || null,
         limiteCredito: dto.limiteCredito ?? null,
         observaciones: dto.observaciones?.trim() || null,
+        ...withAudit(userId),
       },
       select: clienteSelect,
+    });
+
+    void this.actividadLog.registrarDesdeUsuario(userId, {
+      accion: AccionActividad.CREAR,
+      entidad: EntidadActividad.CLIENTE,
+      entidadId: cliente.id,
+      referencia: cliente.codigo,
+      detalle: `Cliente creado: ${cliente.codigo} - ${cliente.razonSocial}`,
     });
 
     return mapCliente(cliente);
   }
 
-  async update(id: string, dto: UpdateClienteDto) {
+  async update(id: string, dto: UpdateClienteDto, userId?: string) {
     await this.findOne(id);
 
     if (dto.rut) {
@@ -91,8 +114,17 @@ export class ClientesService {
             dto.observaciones !== undefined
               ? dto.observaciones?.trim() || null
               : undefined,
+          ...withUpdatedBy(userId),
         },
         select: clienteSelect,
+      });
+
+      void this.actividadLog.registrarDesdeUsuario(userId, {
+        accion: AccionActividad.MODIFICAR,
+        entidad: EntidadActividad.CLIENTE,
+        entidadId: cliente.id,
+        referencia: cliente.codigo,
+        detalle: `Cliente actualizado: ${cliente.codigo} - ${cliente.razonSocial}`,
       });
 
       return mapCliente(cliente);
@@ -101,20 +133,23 @@ export class ClientesService {
     }
   }
 
-  async remove(id: string) {
-    await this.findOne(id);
+  async remove(id: string, userId?: string) {
+    const cliente = await this.findOne(id);
 
     await this.prisma.cliente.update({
       where: { id },
       data: { deletedAt: new Date(), activo: false },
     });
 
-    return { message: 'Cliente eliminado correctamente' };
-  }
+    void this.actividadLog.registrarDesdeUsuario(userId, {
+      accion: AccionActividad.ELIMINAR,
+      entidad: EntidadActividad.CLIENTE,
+      entidadId: cliente.id,
+      referencia: cliente.codigo,
+      detalle: `Cliente eliminado: ${cliente.codigo} - ${cliente.razonSocial}`,
+    });
 
-  private async generateCodigo(): Promise<string> {
-    const total = await this.prisma.cliente.count();
-    return `CLI-${String(total + 1).padStart(4, '0')}`;
+    return { message: 'Cliente eliminado correctamente' };
   }
 
   private async ensureRutDisponible(

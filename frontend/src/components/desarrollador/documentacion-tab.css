@@ -1,0 +1,94 @@
+.markdown-doc h1,
+.markdown-doc h2,
+.markdown-doc h3,
+.markdown-doc h4 {
+  margin-top: 1.5rem;
+  margin-bottom: 0.75rem;
+}
+
+.markdown-doc h1 {
+  font-size: 1.75rem;
+  padding-bottom: 0.5rem;
+  border-bottom: 1px solid var(--bs-border-color);
+}
+
+.markdown-doc h2 {
+  font-size: 1.35rem;
+}
+
+.markdown-doc h3 {
+  font-size: 1.15rem;
+}
+
+.markdown-doc p,
+.markdown-doc ul,
+.markdown-doc ol,
+.markdown-doc pre,
+.markdown-doc table {
+  margin-bottom: 1rem;
+}
+
+.markdown-doc ul,
+.markdown-doc ol {
+  padding-left: 1.5rem;
+}
+
+.markdown-doc li + li {
+  margin-top: 0.25rem;
+}
+
+.markdown-doc pre {
+  background: var(--bs-tertiary-bg);
+  border: 1px solid var(--bs-border-color);
+  border-radius: 0.375rem;
+  padding: 0.75rem 1rem;
+  overflow-x: auto;
+}
+
+.markdown-doc code {
+  font-size: 0.9em;
+}
+
+.markdown-doc :not(pre) > code {
+  background: var(--bs-tertiary-bg);
+  padding: 0.1rem 0.35rem;
+  border-radius: 0.25rem;
+}
+
+.markdown-doc table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.925rem;
+}
+
+.markdown-doc th,
+.markdown-doc td {
+  border: 1px solid var(--bs-border-color);
+  padding: 0.5rem 0.75rem;
+  vertical-align: top;
+}
+
+.markdown-doc th {
+  background: var(--bs-tertiary-bg);
+  font-weight: 600;
+}
+
+.markdown-doc blockquote {
+  border-left: 4px solid var(--bs-primary);
+  margin: 0 0 1rem;
+  padding: 0.25rem 0 0.25rem 1rem;
+  color: var(--bs-secondary-color);
+}
+
+.markdown-doc a {
+  word-break: break-word;
+}
+
+.markdown-doc hr {
+  margin: 1.5rem 0;
+}
+
+.markdown-doc-viewport {
+  max-height: calc(100vh - 280px);
+  overflow-y: auto;
+}

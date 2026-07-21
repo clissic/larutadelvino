@@ -85,6 +85,8 @@ export interface CajaPagoItem {
   observaciones: string | null;
 }
 
+export type EstadoCobranzaCaja = 'ACTIVA' | 'ANULADA';
+
 export interface CajaCobroItem {
   id: string;
   numeroRecibo: string;
@@ -96,6 +98,7 @@ export interface CajaCobroItem {
   fechaEfectiva: string;
   monto: number;
   medioPago: MedioPagoCaja;
+  estado?: EstadoCobranzaCaja;
   observaciones: string | null;
 }
 

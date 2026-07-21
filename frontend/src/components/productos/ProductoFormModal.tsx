@@ -8,6 +8,7 @@ import {
   type EmbalajeProducto,
   type PresentacionProducto,
 } from '../../types/producto';
+import { esPresentacionConEnvaseRetornable } from '../../utils/envase-producto';
 
 export interface ProductoFormValues {
   codigo: string;
@@ -22,6 +23,7 @@ export interface ProductoFormValues {
   precioVenta: string;
   precioDeposito: string;
   categoriaId: string;
+  envaseRetornable: boolean;
   activo: boolean;
 }
 
@@ -61,6 +63,7 @@ function emptyForm(bodegas: Proveedor[], categorias: Categoria[]): ProductoFormV
     precioVenta: '0',
     precioDeposito: '0',
     categoriaId: categorias[0]?.id ?? '',
+    envaseRetornable: true,
     activo: true,
   };
 }
@@ -87,6 +90,7 @@ function toFormValues(
     precioVenta: String(producto.precioVenta),
     precioDeposito: String(producto.precioDeposito ?? 0),
     categoriaId: resolveCategoriaId(producto.categoriaId, categorias),
+    envaseRetornable: producto.envaseRetornable ?? true,
     activo: producto.activo,
   };
 }
@@ -94,6 +98,8 @@ function toFormValues(
 function toPayload(values: ProductoFormValues, categorias: Categoria[]): ProductoPayload {
   const categoria = categorias.find((item) => item.id === values.categoriaId);
   const esBotellas = categoria?.nombre === 'Botellas';
+  const muestraEnvaseRetornable =
+    !esBotellas && esPresentacionConEnvaseRetornable(values.presentacion);
 
   return {
     codigo: values.codigo.trim(),
@@ -108,6 +114,7 @@ function toPayload(values: ProductoFormValues, categorias: Categoria[]): Product
     precioVenta: Number(values.precioVenta),
     precioDeposito: esBotellas ? Number(values.precioDeposito) : undefined,
     categoriaId: values.categoriaId,
+    envaseRetornable: muestraEnvaseRetornable ? values.envaseRetornable : true,
     activo: values.activo,
   };
 }
@@ -139,6 +146,9 @@ export function ProductoFormModal({
     (categoria) => categoria.id === values.categoriaId,
   );
   const esCategoriaBotellas = categoriaSeleccionada?.nombre === 'Botellas';
+  const muestraEnvaseRetornable =
+    !esCategoriaBotellas &&
+    esPresentacionConEnvaseRetornable(values.presentacion);
 
   useEffect(() => {
     if (show) {
@@ -427,7 +437,29 @@ export function ProductoFormModal({
                       </div>
                     ) : null}
 
-                    <div className="col-md-4 d-flex align-items-end">
+                    <div className="col-md-4 d-flex align-items-end gap-4 flex-wrap">
+                      {muestraEnvaseRetornable ? (
+                        <div className="form-check form-switch">
+                          <input
+                            id="envaseRetornable"
+                            className="form-check-input"
+                            type="checkbox"
+                            checked={values.envaseRetornable}
+                            onChange={(e) =>
+                              setValues((v) => ({
+                                ...v,
+                                envaseRetornable: e.target.checked,
+                              }))
+                            }
+                          />
+                          <label
+                            className="form-check-label"
+                            htmlFor="envaseRetornable"
+                          >
+                            Envase retornable
+                          </label>
+                        </div>
+                      ) : null}
                       <div className="form-check form-switch">
                         <input
                           id="activo"

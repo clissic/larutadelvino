@@ -4,10 +4,7 @@ import type {
   RegistrarPagoProveedorPayload,
 } from '../../services/proveedores.service';
 import { MEDIO_PAGO_OPTIONS, formatMoneda } from '../../types/compra';
-
-function todayIsoDate(): string {
-  return new Date().toISOString().slice(0, 10);
-}
+import { todayIsoDate } from '../../utils/fecha';
 
 interface RegistrarPagoProveedorModalProps {
   show: boolean;

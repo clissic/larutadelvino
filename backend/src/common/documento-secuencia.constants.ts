@@ -1,0 +1,28 @@
+export const TIPOS_SECUENCIA = {
+  VENTA: 'VENTA',
+  COMPRA: 'COMPRA',
+  COBRANZA: 'COBRANZA',
+  PAGO_PROVEEDOR: 'PAGO_PROVEEDOR',
+  TRANSFERENCIA: 'TRANSFERENCIA',
+  NCE: 'NCE',
+  NCM: 'NCM',
+  NCML: 'NCML',
+  CLIENTE: 'CLIENTE',
+  PROVEEDOR: 'PROVEEDOR',
+} as const;
+
+export type TipoSecuencia =
+  (typeof TIPOS_SECUENCIA)[keyof typeof TIPOS_SECUENCIA];
+
+export const PREFIJOS_SECUENCIA: Record<TipoSecuencia, string> = {
+  VENTA: 'VEN',
+  COMPRA: 'COM',
+  COBRANZA: 'COB',
+  PAGO_PROVEEDOR: 'PAG',
+  TRANSFERENCIA: 'TRA',
+  NCE: 'NCE',
+  NCM: 'NCM',
+  NCML: 'NCML',
+  CLIENTE: 'CLI',
+  PROVEEDOR: 'PROV',
+};

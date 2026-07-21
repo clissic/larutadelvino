@@ -9,15 +9,23 @@ import {
   labelFormaPago,
   labelMedioPago,
 } from '../../types/venta';
+import { solicitarPdf } from '../../utils/pdf-placeholder';
 
 const PAGE_SIZE = 10;
 
 interface VentasTableProps {
   ventas: Venta[];
   canEdit: boolean;
+  onAnular?: (venta: Venta) => void;
+  anulandoId?: string | null;
 }
 
-export function VentasTable({ ventas, canEdit }: VentasTableProps) {
+export function VentasTable({
+  ventas,
+  canEdit,
+  onAnular,
+  anulandoId,
+}: VentasTableProps) {
   const [currentPage, setCurrentPage] = useState(1);
 
   const totalPages = Math.max(1, Math.ceil(ventas.length / PAGE_SIZE));
@@ -88,23 +96,54 @@ export function VentasTable({ ventas, canEdit }: VentasTableProps) {
                 </td>
                 <td className="text-end">{formatMoneda(venta.total)}</td>
                 <td className="text-end">
-                  {venta.estado === 'BORRADOR' && canEdit ? (
-                    <Link
-                      to={`/ventas/${venta.id}`}
-                      className="btn btn-sm btn-outline-primary"
+                  <div className="btn-group btn-group-sm">
+                    {venta.estado === 'BORRADOR' && canEdit ? (
+                      <Link
+                        to={`/ventas/${venta.id}`}
+                        className="btn btn-outline-primary"
+                        title="Editar"
+                      >
+                        <i className="bi bi-pencil" />
+                      </Link>
+                    ) : (
+                      <Link
+                        to={`/ventas/${venta.id}`}
+                        className="btn btn-outline-secondary"
+                        title="Ver"
+                      >
+                        <i className="bi bi-eye" />
+                      </Link>
+                    )}
+                    {venta.estado === 'CONFIRMADA' && canEdit && onAnular ? (
+                      <button
+                        type="button"
+                        className="btn btn-outline-danger"
+                        title="Anular"
+                        disabled={anulandoId === venta.id}
+                        onClick={() => onAnular(venta)}
+                      >
+                        {anulandoId === venta.id ? (
+                          <span
+                            className="spinner-border spinner-border-sm"
+                            role="status"
+                            aria-hidden="true"
+                          />
+                        ) : (
+                          <i className="bi bi-x-circle" />
+                        )}
+                      </button>
+                    ) : null}
+                    <button
+                      type="button"
+                      className="btn btn-outline-secondary"
+                      title="Descargar PDF"
+                      onClick={() =>
+                        solicitarPdf('venta', ESTADO_VENTA_LABELS[venta.estado])
+                      }
                     >
-                      <i className="bi bi-pencil me-1" />
-                      Editar
-                    </Link>
-                  ) : (
-                    <Link
-                      to={`/ventas/${venta.id}`}
-                      className="btn btn-sm btn-outline-secondary"
-                    >
-                      <i className="bi bi-eye me-1" />
-                      Ver
-                    </Link>
-                  )}
+                      <i className="bi bi-file-earmark-pdf" />
+                    </button>
+                  </div>
                 </td>
               </tr>
             ))}

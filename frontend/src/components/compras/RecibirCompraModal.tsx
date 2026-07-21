@@ -6,6 +6,7 @@ import type {
 } from '../../types/compra';
 import { MOTIVO_DIFERENCIA_OPTIONS } from '../../types/compra';
 import { parseCantidadEntera, sanitizeCantidadEntera } from '../../utils/cantidad';
+import { todayIsoDate } from '../../utils/fecha';
 
 interface DiferenciaRow {
   key: string;
@@ -24,10 +25,6 @@ interface RecibirCompraModalProps {
     fechaRecepcion: string;
     diferencias: CompraDiferenciaPayload[];
   }) => void;
-}
-
-function todayIsoDate(): string {
-  return new Date().toISOString().slice(0, 10);
 }
 
 function emptyDiferencia(productoId: string): DiferenciaRow {

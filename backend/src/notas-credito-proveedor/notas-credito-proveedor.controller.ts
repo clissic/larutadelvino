@@ -9,7 +9,8 @@ import {
   Post,
   Query,
 } from '@nestjs/common';
-import { Roles } from '../auth/decorators/auth.decorators';
+import { CurrentUser, Roles } from '../auth/decorators/auth.decorators';
+import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
 import { ROLES_WRITE_CATALOGO } from '../auth/permissions';
 import { TipoNotaCreditoProveedor } from '../generated/prisma/client';
 import {
@@ -56,8 +57,11 @@ export class NotasCreditoProveedorController {
 
   @Roles(...ROLES_WRITE_CATALOGO)
   @Post()
-  create(@Body() dto: CreateNotaCreditoProveedorDto) {
-    return this.notasCreditoProveedorService.create(dto);
+  create(
+    @Body() dto: CreateNotaCreditoProveedorDto,
+    @CurrentUser() user: JwtPayload,
+  ) {
+    return this.notasCreditoProveedorService.create(dto, user.sub);
   }
 
   @Roles(...ROLES_WRITE_CATALOGO)
@@ -65,19 +69,26 @@ export class NotasCreditoProveedorController {
   update(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: UpdateNotaCreditoProveedorDto,
+    @CurrentUser() user: JwtPayload,
   ) {
-    return this.notasCreditoProveedorService.update(id, dto);
+    return this.notasCreditoProveedorService.update(id, dto, user.sub);
   }
 
   @Roles(...ROLES_WRITE_CATALOGO)
   @Post(':id/confirmar')
-  confirmar(@Param('id', ParseUUIDPipe) id: string) {
-    return this.notasCreditoProveedorService.confirmar(id);
+  confirmar(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUser() user: JwtPayload,
+  ) {
+    return this.notasCreditoProveedorService.confirmar(id, user.sub);
   }
 
   @Roles(...ROLES_WRITE_CATALOGO)
   @Delete(':id')
-  remove(@Param('id', ParseUUIDPipe) id: string) {
-    return this.notasCreditoProveedorService.remove(id);
+  remove(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUser() user: JwtPayload,
+  ) {
+    return this.notasCreditoProveedorService.remove(id, user.sub);
   }
 }

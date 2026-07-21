@@ -15,6 +15,7 @@ export function VentasPage() {
   const [ventas, setVentas] = useState<Venta[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [anulandoId, setAnulandoId] = useState<string | null>(null);
 
   const loadVentas = useCallback(async () => {
     setLoading(true);
@@ -35,6 +36,30 @@ export function VentasPage() {
   useEffect(() => {
     void loadVentas();
   }, [loadVentas]);
+
+  async function handleAnular(venta: Venta) {
+    if (
+      !window.confirm(
+        `¿Anular la venta ${venta.numero}? Se revertirán stock y movimientos contables.`,
+      )
+    ) {
+      return;
+    }
+
+    setAnulandoId(venta.id);
+    setError(null);
+
+    try {
+      await ventasService.anular(venta.id);
+      await loadVentas();
+    } catch (err) {
+      setError(
+        err instanceof ApiError ? err.message : 'No se pudo anular la venta',
+      );
+    } finally {
+      setAnulandoId(null);
+    }
+  }
 
   return (
     <>
@@ -60,7 +85,12 @@ export function VentasPage() {
           </div>
         </div>
       ) : (
-        <VentasTable ventas={ventas} canEdit={canEdit} />
+        <VentasTable
+          ventas={ventas}
+          canEdit={canEdit}
+          onAnular={(venta) => void handleAnular(venta)}
+          anulandoId={anulandoId}
+        />
       )}
     </>
   );

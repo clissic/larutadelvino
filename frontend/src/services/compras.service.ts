@@ -40,6 +40,14 @@ export const comprasService = {
     return api.post<Compra>(`/compras/${id}/cancelar`, {});
   },
 
+  anular(id: string): Promise<Compra> {
+    return api.post<Compra>(`/compras/${id}/anular`, {});
+  },
+
+  restaurarRecibida(id: string): Promise<Compra> {
+    return api.post<Compra>(`/compras/${id}/restaurar-recibida`, {});
+  },
+
   remove(id: string): Promise<{ message: string }> {
     return api.delete<{ message: string }>(`/compras/${id}`);
   },

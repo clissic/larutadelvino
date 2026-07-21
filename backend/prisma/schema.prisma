@@ -102,6 +102,12 @@ enum TipoMovimientoStock {
   AJUSTE
   INVENTARIO
   NOTA_CREDITO_PROVEEDOR
+  TRANSFERENCIA
+}
+
+enum EstadoCobranza {
+  ACTIVA
+  ANULADA
 }
 
 enum ReferenciaDocumento {
@@ -139,6 +145,7 @@ enum RolUsuario {
   ADMIN
   USER
   GUEST
+  DEV
 }
 
 enum TipoLineaDetalle {
@@ -160,6 +167,38 @@ enum EstadoNotaCreditoProveedor {
   CONFIRMADA
   APLICADA
   CANCELADA
+}
+
+enum AccionActividad {
+  LOGIN
+  LOGOUT
+  CREAR
+  MODIFICAR
+  ELIMINAR
+  CONFIRMAR
+  ANULAR
+  CANCELAR
+  SOLICITAR
+  RECIBIR
+  REGISTRAR_PAGO
+  REGISTRAR_COBRO
+  RESET_SISTEMA
+}
+
+enum EntidadActividad {
+  SISTEMA
+  USUARIO
+  CLIENTE
+  PROVEEDOR
+  PRODUCTO
+  COMPRA
+  VENTA
+  COBRANZA
+  PAGO_PROVEEDOR
+  NOTA_CREDITO
+  TRANSFERENCIA
+  MOVIMIENTO_STOCK
+  REPARTO_GANANCIA
 }
 
 // ─── Catálogo ────────────────────────────────────────────────────────────────
@@ -194,11 +233,16 @@ model Producto {
   categoriaId        String?              @db.Uuid
   unidadBase         UnidadBase           @default(BOTELLA)
   volumenUnidadBase  Decimal              @default(0.75) @db.Decimal(10, 4)
+  envaseRetornable   Boolean              @default(true)
   activo             Boolean              @default(true)
+  createdById        String?              @db.Uuid
+  updatedById        String?              @db.Uuid
   createdAt          DateTime             @default(now())
   updatedAt          DateTime             @updatedAt
   deletedAt          DateTime?
 
+  createdBy            Usuario?              @relation("ProductoCreatedBy", fields: [createdById], references: [id])
+  updatedBy            Usuario?              @relation("ProductoUpdatedBy", fields: [updatedById], references: [id])
   categoria            Categoria?            @relation(fields: [categoriaId], references: [id])
   proveedor            Proveedor             @relation(fields: [proveedorId], references: [id])
   presentaciones       Presentacion[]
@@ -266,8 +310,10 @@ model MovimientoStock {
   cantidad       Decimal             @db.Decimal(12, 4)
   motivo         String?
   referenciaId   String?             @db.Uuid
+  createdById    String?             @db.Uuid
   createdAt      DateTime            @default(now())
 
+  createdBy Usuario?  @relation("MovimientoStockCreatedBy", fields: [createdById], references: [id])
   producto  Producto  @relation(fields: [productoId], references: [id])
   ubicacion Ubicacion @relation(fields: [ubicacionId], references: [id])
 
@@ -284,9 +330,13 @@ model Transferencia {
   fecha              DateTime            @db.Date
   estado             EstadoTransferencia @default(BORRADOR)
   observaciones      String?
+  createdById        String?             @db.Uuid
+  updatedById        String?             @db.Uuid
   createdAt          DateTime            @default(now())
   updatedAt          DateTime            @updatedAt
 
+  createdBy        Usuario?               @relation("TransferenciaCreatedBy", fields: [createdById], references: [id])
+  updatedBy        Usuario?               @relation("TransferenciaUpdatedBy", fields: [updatedById], references: [id])
   ubicacionOrigen  Ubicacion              @relation("TransferenciaOrigen", fields: [ubicacionOrigenId], references: [id])
   ubicacionDestino Ubicacion              @relation("TransferenciaDestino", fields: [ubicacionDestinoId], references: [id])
   detalles         TransferenciaDetalle[]
@@ -328,10 +378,14 @@ model Cliente {
   saldoCuentaCorriente  Decimal  @default(0) @db.Decimal(12, 2)
   activo                Boolean  @default(true)
   observaciones         String?
+  createdById           String?  @db.Uuid
+  updatedById           String?  @db.Uuid
   createdAt             DateTime @default(now())
   updatedAt             DateTime @updatedAt
   deletedAt             DateTime?
 
+  createdBy                  Usuario?                   @relation("ClienteCreatedBy", fields: [createdById], references: [id])
+  updatedBy                  Usuario?                   @relation("ClienteUpdatedBy", fields: [updatedById], references: [id])
   ventas                     Venta[]
   cobranzas                  Cobranza[]
   movimientosCuentaCorriente MovimientoCuentaCorriente[]
@@ -354,10 +408,14 @@ model Proveedor {
   credito               Decimal       @default(0) @db.Decimal(12, 2)
   activo                Boolean       @default(true)
   observaciones         String?
+  createdById           String?       @db.Uuid
+  updatedById           String?       @db.Uuid
   createdAt             DateTime      @default(now())
   updatedAt             DateTime      @updatedAt
   deletedAt             DateTime?
 
+  createdBy                  Usuario?                   @relation("ProveedorCreatedBy", fields: [createdById], references: [id])
+  updatedBy                  Usuario?                   @relation("ProveedorUpdatedBy", fields: [updatedById], references: [id])
   compras                    Compra[]
   pagos                      PagoProveedor[]
   movimientosCuentaCorriente MovimientoCuentaCorriente[]
@@ -384,10 +442,15 @@ model Compra {
   creditoAplicado     Decimal      @default(0) @db.Decimal(12, 2)
   total               Decimal      @default(0) @db.Decimal(12, 2)
   estadoPago          EstadoPago   @default(PENDIENTE)
+  esHistorica         Boolean      @default(false)
   observaciones       String?
+  createdById         String?      @db.Uuid
+  updatedById         String?      @db.Uuid
   createdAt           DateTime     @default(now())
   updatedAt           DateTime     @updatedAt
 
+  createdBy        Usuario?                  @relation("CompraCreatedBy", fields: [createdById], references: [id])
+  updatedBy        Usuario?                  @relation("CompraUpdatedBy", fields: [updatedById], references: [id])
   proveedor        Proveedor                 @relation(fields: [proveedorId], references: [id])
   ubicacionDestino Ubicacion                 @relation(fields: [ubicacionDestinoId], references: [id])
   detalles         CompraDetalle[]
@@ -441,9 +504,13 @@ model PagoProveedor {
   medioPago        MedioPago
   fechaCobroCheque DateTime? @db.Date
   observaciones    String?
+  createdById      String?   @db.Uuid
+  updatedById      String?   @db.Uuid
   createdAt        DateTime  @default(now())
   updatedAt        DateTime  @updatedAt
 
+  createdBy    Usuario?                  @relation("PagoProveedorCreatedBy", fields: [createdById], references: [id])
+  updatedBy    Usuario?                  @relation("PagoProveedorUpdatedBy", fields: [updatedById], references: [id])
   proveedor    Proveedor                 @relation(fields: [proveedorId], references: [id])
   aplicaciones PagoProveedorAplicacion[]
 
@@ -482,9 +549,13 @@ model NotaCreditoProveedor {
   total         Decimal                    @default(0) @db.Decimal(12, 2)
   compraId      String?                    @db.Uuid
   observaciones String?
+  createdById   String?                    @db.Uuid
+  updatedById   String?                    @db.Uuid
   createdAt     DateTime                   @default(now())
   updatedAt     DateTime                   @updatedAt
 
+  createdBy Usuario?                        @relation("NotaCreditoCreatedBy", fields: [createdById], references: [id])
+  updatedBy Usuario?                        @relation("NotaCreditoUpdatedBy", fields: [updatedById], references: [id])
   proveedor Proveedor                     @relation(fields: [proveedorId], references: [id])
   ubicacion Ubicacion?                    @relation(fields: [ubicacionId], references: [id])
   compra    Compra?                       @relation(fields: [compraId], references: [id])
@@ -532,9 +603,13 @@ model Venta {
   total             Decimal          @default(0) @db.Decimal(12, 2)
   estadoPago        EstadoPago       @default(PENDIENTE)
   observaciones     String?
+  createdById       String?          @db.Uuid
+  updatedById       String?          @db.Uuid
   createdAt         DateTime         @default(now())
   updatedAt         DateTime         @updatedAt
 
+  createdBy          Usuario?             @relation("VentaCreatedBy", fields: [createdById], references: [id])
+  updatedBy          Usuario?             @relation("VentaUpdatedBy", fields: [updatedById], references: [id])
   cliente            Cliente              @relation(fields: [clienteId], references: [id])
   ubicacionOrigen    Ubicacion            @relation(fields: [ubicacionOrigenId], references: [id])
   detalles           VentaDetalle[]
@@ -573,10 +648,15 @@ model Cobranza {
   fechaCobroCheque DateTime? @db.Date
   montoTotal       Decimal   @db.Decimal(12, 2)
   medioPago        MedioPago
+  estado           EstadoCobranza @default(ACTIVA)
   observaciones    String?
+  createdById      String?   @db.Uuid
+  updatedById      String?   @db.Uuid
   createdAt        DateTime  @default(now())
   updatedAt        DateTime  @updatedAt
 
+  createdBy    Usuario?             @relation("CobranzaCreatedBy", fields: [createdById], references: [id])
+  updatedBy    Usuario?             @relation("CobranzaUpdatedBy", fields: [updatedById], references: [id])
   cliente      Cliente              @relation(fields: [clienteId], references: [id])
   aplicaciones CobranzaAplicacion[]
 
@@ -614,8 +694,10 @@ model MovimientoCuentaCorriente {
   referenciaId    String                    @db.Uuid
   monto           Decimal                   @db.Decimal(12, 2)
   saldoResultante Decimal?                  @db.Decimal(12, 2)
+  createdById     String?                   @db.Uuid
   createdAt       DateTime                  @default(now())
 
+  createdBy Usuario?   @relation("MovimientoCCCreatedBy", fields: [createdById], references: [id])
   cliente   Cliente?   @relation(fields: [clienteId], references: [id])
   proveedor Proveedor? @relation(fields: [proveedorId], references: [id])
 
@@ -686,6 +768,84 @@ model Usuario {
   deletedAt DateTime?
 
   repartoLineas RepartoGananciaLinea[]
+  productosCreados              Producto[]             @relation("ProductoCreatedBy")
+  productosModificados          Producto[]             @relation("ProductoUpdatedBy")
+  clientesCreados               Cliente[]              @relation("ClienteCreatedBy")
+  clientesModificados           Cliente[]              @relation("ClienteUpdatedBy")
+  proveedoresCreados            Proveedor[]            @relation("ProveedorCreatedBy")
+  proveedoresModificados        Proveedor[]            @relation("ProveedorUpdatedBy")
+  comprasCreadas                Compra[]               @relation("CompraCreatedBy")
+  comprasModificadas            Compra[]               @relation("CompraUpdatedBy")
+  ventasCreadas                 Venta[]                @relation("VentaCreatedBy")
+  ventasModificadas             Venta[]                @relation("VentaUpdatedBy")
+  cobranzasCreadas              Cobranza[]             @relation("CobranzaCreatedBy")
+  cobranzasModificadas          Cobranza[]             @relation("CobranzaUpdatedBy")
+  pagosCreados                  PagoProveedor[]        @relation("PagoProveedorCreatedBy")
+  pagosModificados              PagoProveedor[]        @relation("PagoProveedorUpdatedBy")
+  notasCreditoCreadas           NotaCreditoProveedor[] @relation("NotaCreditoCreatedBy")
+  notasCreditoModificadas       NotaCreditoProveedor[] @relation("NotaCreditoUpdatedBy")
+  transferenciasCreadas         Transferencia[]        @relation("TransferenciaCreatedBy")
+  transferenciasModificadas     Transferencia[]        @relation("TransferenciaUpdatedBy")
+  movimientosStockCreados       MovimientoStock[]      @relation("MovimientoStockCreatedBy")
+  movimientosCCCreados          MovimientoCuentaCorriente[] @relation("MovimientoCCCreatedBy")
+  actividadLogs                 ActividadLog[]
 
   @@index([deletedAt])
+}
+
+// ─── Registro de actividad ───────────────────────────────────────────────────
+
+model ActividadLog {
+  id            String           @id @default(uuid()) @db.Uuid
+  createdAt     DateTime         @default(now())
+  usuarioId     String?          @db.Uuid
+  usuarioNombre String
+  accion        AccionActividad
+  entidad       EntidadActividad
+  entidadId     String?          @db.Uuid
+  referencia    String?
+  detalle       String?
+
+  usuario Usuario? @relation(fields: [usuarioId], references: [id], onDelete: SetNull)
+
+  @@index([createdAt(sort: Desc)])
+  @@index([usuarioId])
+  @@index([entidad])
+  @@index([accion])
+}
+
+// ─── Numeración de documentos ───────────────────────────────────────────────
+
+model DocumentoSecuencia {
+  tipo         String @id
+  ultimoNumero Int    @default(0)
+}
+
+// ─── Alertas por email ─────────────────────────────────────────────────────
+
+model AlertaEvento {
+  id           String   @id @default(uuid()) @db.Uuid
+  tipo         String
+  referenciaId String?
+  payload      Json
+  createdAt    DateTime @default(now())
+  digestId     String?  @db.Uuid
+  digest       AlertaDigestLog? @relation(fields: [digestId], references: [id])
+
+  @@index([createdAt])
+  @@index([digestId])
+}
+
+model AlertaDigestLog {
+  id            String         @id @default(uuid()) @db.Uuid
+  enviadoAt     DateTime       @default(now())
+  destinatarios String
+  eventosCount  Int
+  exito         Boolean
+  error         String?
+  tipo          String         @default("weekly")
+  periodoSemana String?
+  eventos       AlertaEvento[]
+
+  @@index([tipo, periodoSemana])
 }

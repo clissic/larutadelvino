@@ -6,7 +6,10 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import {
+  AccionActividad,
   ConceptoCuentaCorriente,
+  EntidadActividad,
+  EstadoCobranza,
   EstadoPago,
   EstadoVenta,
   FormaPagoVenta,
@@ -14,29 +17,50 @@ import {
   Prisma,
   ReferenciaCuentaCorriente,
   TerceroTipo,
+  TipoLineaDetalle,
   TipoMovimientoCuenta,
   TipoMovimientoStock,
-  TipoLineaDetalle,
 } from '../generated/prisma/client';
+import { ActividadLogService } from '../common/actividad-log.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { cobranzaSelect, mapCobranza } from '../cobranzas/cobranzas.mapper';
+import { anularCobranzaEnTransaccion } from '../cobranzas/cobranza-anulacion.util';
+import { AlertChequeService } from '../notifications/alert-cheque.service';
+import { AlertInstantService } from '../notifications/alert-instant.service';
+import { buildCobranzaAlertPayload } from '../notifications/cobranza-email.util';
+import { StockAlertService } from '../notifications/stock-alert.service';
+import { buildVentaAlertPayload } from '../notifications/venta-email.util';
+import { ALERTA_TIPOS, type AlertaPayload } from '../notifications/notifications.types';
 import {
   calcularTotalesDocumento,
   cantidadMovimientoVenta,
 } from '../common/detalle-linea.utils';
 import { validateDetallesVenta } from '../common/detalle-linea.validation';
+import { withAudit, withUpdatedBy } from '../common/audit.utils';
+import {
+  DocumentoSecuenciaService,
+} from '../common/documento-secuencia.service';
+import { TIPOS_SECUENCIA } from '../common/documento-secuencia.constants';
 import {
   ConfirmarVentaDto,
   CreateVentaDto,
   UpdateVentaDto,
   VentaDetalleDto,
 } from './dto/venta.dto';
+import { CreditoExcedidoException } from './credito-excedido.exception';
+import { lineasStockAnulacionVenta } from './venta-anulacion.util';
 import { mapVenta, ventaSelect } from './ventas.mapper';
 
 @Injectable()
 export class VentasService {
   constructor(
     private readonly prisma: PrismaService,
+    private readonly actividadLog: ActividadLogService,
     private readonly configService: ConfigService,
+    private readonly alertInstantService: AlertInstantService,
+    private readonly stockAlertService: StockAlertService,
+    private readonly alertChequeService: AlertChequeService,
+    private readonly documentoSecuenciaService: DocumentoSecuenciaService,
   ) {}
 
   async findAll() {
@@ -61,7 +85,7 @@ export class VentasService {
     return mapVenta(venta);
   }
 
-  async create(dto: CreateVentaDto) {
+  async create(dto: CreateVentaDto, userId?: string) {
     this.validateFormaPago(dto.formaPago, dto.medioPago);
     await this.ensureCliente(dto.clienteId);
     await this.ensureUbicacion(dto.ubicacionOrigenId);
@@ -72,7 +96,9 @@ export class VentasService {
       dto.descuento ?? 0,
       dto.descuentoPorcentaje ?? 0,
     );
-    const numero = await this.generateNumero();
+    const numero = await this.documentoSecuenciaService.siguienteNumero(
+      TIPOS_SECUENCIA.VENTA,
+    );
 
     const venta = await this.prisma.venta.create({
       data: {
@@ -90,6 +116,7 @@ export class VentasService {
         descuentoPorcentaje: totales.descuentoPorcentaje,
         total: totales.total,
         observaciones: dto.observaciones?.trim() || null,
+        ...withAudit(userId),
         detalles: {
           create: totales.lineas,
         },
@@ -97,10 +124,18 @@ export class VentasService {
       select: ventaSelect,
     });
 
+    void this.actividadLog.registrarDesdeUsuario(userId, {
+      accion: AccionActividad.CREAR,
+      entidad: EntidadActividad.VENTA,
+      entidadId: venta.id,
+      referencia: venta.numero,
+      detalle: `Venta creada ${venta.numero} por ${Number(venta.total).toFixed(2)}`,
+    });
+
     return mapVenta(venta);
   }
 
-  async update(id: string, dto: UpdateVentaDto) {
+  async update(id: string, dto: UpdateVentaDto, userId?: string) {
     const venta = await this.findOne(id);
 
     if (venta.estado !== EstadoVenta.BORRADOR) {
@@ -173,6 +208,7 @@ export class VentasService {
             dto.observaciones !== undefined
               ? dto.observaciones?.trim() || null
               : undefined,
+          ...withUpdatedBy(userId),
           ...(dto.detalles
             ? { detalles: { create: totales.lineas } }
             : {}),
@@ -181,10 +217,23 @@ export class VentasService {
       });
     });
 
+    void this.actividadLog.registrarDesdeUsuario(userId, {
+      accion: AccionActividad.MODIFICAR,
+      entidad: EntidadActividad.VENTA,
+      entidadId: updated.id,
+      referencia: updated.numero,
+      detalle: `Venta actualizada ${updated.numero} por ${Number(updated.total).toFixed(2)}`,
+    });
+
     return mapVenta(updated);
   }
 
-  async confirmar(id: string, dto: ConfirmarVentaDto = {}) {
+  async confirmar(
+    id: string,
+    dto: ConfirmarVentaDto = {},
+    userId?: string,
+    confirmarCreditoHeader?: boolean,
+  ) {
     const venta = await this.findOne(id);
 
     if (venta.estado !== EstadoVenta.BORRADOR) {
@@ -215,7 +264,44 @@ export class VentasService {
         })),
     );
 
-    const confirmada = await this.prisma.$transaction(async (tx) => {
+    const omitirValidacionCredito =
+      confirmarCreditoHeader === true || dto.confirmarExcesoCredito === true;
+
+    if (
+      formaPago === FormaPagoVenta.CUENTA_CORRIENTE &&
+      !omitirValidacionCredito
+    ) {
+      const cliente = await this.prisma.cliente.findUniqueOrThrow({
+        where: { id: venta.clienteId },
+        select: { saldoCuentaCorriente: true, limiteCredito: true },
+      });
+
+      if (cliente.limiteCredito !== null) {
+        const saldoActual = Number(cliente.saldoCuentaCorriente);
+        const nuevoSaldo = saldoActual + venta.total;
+        const limite = Number(cliente.limiteCredito);
+
+        if (nuevoSaldo > limite) {
+          throw new CreditoExcedidoException({
+            limite,
+            saldoActual,
+            nuevoSaldo,
+            exceso: nuevoSaldo - limite,
+          });
+        }
+      }
+    }
+
+    const fechaCobroCheque =
+      formaPago === FormaPagoVenta.CONTADO &&
+      medioPago === MedioPago.CHEQUE &&
+      dto.fechaCobroCheque
+        ? new Date(dto.fechaCobroCheque)
+        : null;
+
+    const resultado = await this.prisma.$transaction(async (tx) => {
+      let cobranzaId: string | null = null;
+
       const ventaDb = await tx.venta.update({
         where: { id },
         data: {
@@ -227,6 +313,7 @@ export class VentasService {
             formaPago === FormaPagoVenta.CONTADO
               ? EstadoPago.PAGADO
               : EstadoPago.PENDIENTE,
+          ...withUpdatedBy(userId),
         },
         select: ventaSelect,
       });
@@ -249,6 +336,7 @@ export class VentasService {
               referenciaId: ventaDb.id,
               motivo: `Venta ${ventaDb.numero}`,
               fecha: new Date(),
+              ...(userId ? { createdById: userId } : {}),
             },
           });
         }
@@ -292,6 +380,7 @@ export class VentasService {
             referenciaId: ventaDb.id,
             monto: ventaDb.total,
             saldoResultante: nuevoSaldo,
+            ...(userId ? { createdById: userId } : {}),
           },
         });
 
@@ -300,18 +389,25 @@ export class VentasService {
           data: { saldoCuentaCorriente: nuevoSaldo },
         });
       } else {
-        const numeroRecibo = await this.generateNumeroCobranza(tx);
+        const numeroRecibo = await this.documentoSecuenciaService.siguienteNumero(
+          TIPOS_SECUENCIA.COBRANZA,
+          tx,
+        );
 
         const cobranza = await tx.cobranza.create({
           data: {
             numeroRecibo,
             clienteId: ventaDb.clienteId,
             fecha: new Date(),
+            fechaCobroCheque,
             montoTotal: ventaDb.total,
             medioPago: medioPago as MedioPago,
             observaciones: `Cobro venta ${ventaDb.numero}`,
+            ...withAudit(userId),
           },
         });
+
+        cobranzaId = cobranza.id;
 
         await tx.cobranzaAplicacion.create({
           data: {
@@ -322,13 +418,67 @@ export class VentasService {
         });
       }
 
-      return ventaDb;
+      return { ventaDb, cobranzaId };
     });
 
-    return mapVenta(confirmada);
+    const { ventaDb: ventaConfirmada, cobranzaId } = resultado;
+    const mapped = mapVenta(ventaConfirmada);
+    const iva = this.configService.get<number>('impuestos.iva', 22);
+
+    void this.alertInstantService.send(
+      ALERTA_TIPOS.VENTA_CONFIRMADA,
+      buildVentaAlertPayload(mapped, iva) as unknown as AlertaPayload,
+      mapped.id,
+    );
+
+    if (cobranzaId) {
+      const cobranza = await this.prisma.cobranza.findUnique({
+        where: { id: cobranzaId },
+        select: cobranzaSelect,
+      });
+
+      if (cobranza) {
+        const cobranzaMapped = mapCobranza(cobranza);
+        void this.alertInstantService.send(
+          ALERTA_TIPOS.COBRANZA_REGISTRADA,
+          buildCobranzaAlertPayload(cobranzaMapped) as unknown as AlertaPayload,
+          cobranzaMapped.id,
+        );
+        void this.alertChequeService.processCobranzaChequeIfDue(cobranzaMapped.id);
+      }
+    }
+
+    for (const detalle of ventaConfirmada.detalles) {
+      if (detalle.tipoLinea !== TipoLineaDetalle.MERCADERIA) {
+        continue;
+      }
+
+      const cantidadVendida = Number(detalle.cantidad);
+      const cantidadDespues = await this.stockAlertService.getCantidadActual(
+        detalle.productoId,
+        ventaConfirmada.ubicacionOrigenId,
+      );
+      const cantidadAntes = cantidadDespues + cantidadVendida;
+
+      void this.stockAlertService.checkAfterMovement(
+        detalle.productoId,
+        ventaConfirmada.ubicacionOrigenId,
+        cantidadAntes,
+      );
+    }
+
+    void this.actividadLog.registrarDesdeUsuario(userId, {
+      accion: AccionActividad.CONFIRMAR,
+      entidad: EntidadActividad.VENTA,
+      entidadId: ventaConfirmada.id,
+      referencia: ventaConfirmada.numero,
+      detalle: `Venta confirmada ${ventaConfirmada.numero} por ${Number(ventaConfirmada.total).toFixed(2)}`,
+    });
+
+    return mapped;
   }
 
-  async cancelar(id: string) {
+  async cancelar(id: string, userId?: string) {
     const venta = await this.findOne(id);
 
     if (venta.estado !== EstadoVenta.BORRADOR) {
@@ -337,8 +487,143 @@ export class VentasService {
 
     const cancelada = await this.prisma.venta.update({
       where: { id },
-      data: { estado: EstadoVenta.CANCELADA },
+      data: {
+        estado: EstadoVenta.CANCELADA,
+        ...withUpdatedBy(userId),
+      },
       select: ventaSelect,
+    });
+
+    void this.actividadLog.registrarDesdeUsuario(userId, {
+      accion: AccionActividad.CANCELAR,
+      entidad: EntidadActividad.VENTA,
+      entidadId: cancelada.id,
+      referencia: cancelada.numero,
+      detalle: `Venta cancelada ${cancelada.numero} por ${Number(cancelada.total).toFixed(2)}`,
+    });
+
+    return mapVenta(cancelada);
+  }
+
+  async anular(id: string, userId?: string) {
+    const venta = await this.findOne(id);
+
+    if (venta.estado !== EstadoVenta.CONFIRMADA) {
+      throw new ConflictException(
+        'Solo se pueden anular ventas confirmadas',
+      );
+    }
+
+    if (venta.formaPago === FormaPagoVenta.CUENTA_CORRIENTE) {
+      const cobranzasActivas = await this.prisma.cobranzaAplicacion.count({
+        where: {
+          ventaId: id,
+          cobranza: { estado: EstadoCobranza.ACTIVA },
+        },
+      });
+
+      if (cobranzasActivas > 0) {
+        throw new ConflictException(
+          'Anule las cobranzas aplicadas a esta venta antes de anularla',
+        );
+      }
+    }
+
+    const lineasRevertir = lineasStockAnulacionVenta(
+      venta.detalles.map((detalle) => ({
+        productoId: detalle.productoId,
+        tipoLinea: detalle.tipoLinea,
+        cantidad: detalle.cantidad,
+      })),
+    );
+
+    const lineasNegativas = lineasRevertir.filter((linea) => linea.cantidad < 0);
+    if (lineasNegativas.length > 0) {
+      await this.ensureStockDisponible(
+        venta.ubicacionOrigenId,
+        lineasNegativas.map((linea) => ({
+          productoId: linea.productoId,
+          cantidad: Math.abs(linea.cantidad),
+          productoNombre:
+            venta.detalles.find((d) => d.productoId === linea.productoId)
+              ?.productoNombre ?? linea.productoId,
+        })),
+      );
+    }
+
+    const cancelada = await this.prisma.$transaction(async (tx) => {
+      for (const linea of lineasRevertir) {
+        await tx.movimientoStock.create({
+          data: {
+            productoId: linea.productoId,
+            ubicacionId: venta.ubicacionOrigenId,
+            tipo: TipoMovimientoStock.VENTA,
+            cantidad: linea.cantidad,
+            referenciaId: id,
+            motivo: `Anulación venta ${venta.numero}`,
+            fecha: new Date(),
+            ...(userId ? { createdById: userId } : {}),
+          },
+        });
+      }
+
+      if (venta.formaPago === FormaPagoVenta.CUENTA_CORRIENTE) {
+        const cliente = await tx.cliente.findUniqueOrThrow({
+          where: { id: venta.clienteId },
+        });
+
+        const nuevoSaldo =
+          Number(cliente.saldoCuentaCorriente) - venta.total;
+
+        await tx.movimientoCuentaCorriente.create({
+          data: {
+            terceroTipo: TerceroTipo.CLIENTE,
+            clienteId: venta.clienteId,
+            tipoMovimiento: TipoMovimientoCuenta.HABER,
+            concepto: ConceptoCuentaCorriente.VENTA,
+            referenciaTipo: ReferenciaCuentaCorriente.VENTA,
+            referenciaId: id,
+            monto: venta.total,
+            saldoResultante: nuevoSaldo,
+            ...(userId ? { createdById: userId } : {}),
+          },
+        });
+
+        await tx.cliente.update({
+          where: { id: venta.clienteId },
+          data: { saldoCuentaCorriente: nuevoSaldo },
+        });
+      } else {
+        const aplicaciones = await tx.cobranzaAplicacion.findMany({
+          where: { ventaId: id, cobranza: { estado: EstadoCobranza.ACTIVA } },
+          select: { cobranzaId: true },
+        });
+
+        for (const aplicacion of aplicaciones) {
+          await anularCobranzaEnTransaccion(tx, aplicacion.cobranzaId, {
+            userId,
+            revertirCuentaCorriente: false,
+          });
+        }
+      }
+
+      return tx.venta.update({
+        where: { id },
+        data: {
+          estado: EstadoVenta.CANCELADA,
+          estadoPago: EstadoPago.PENDIENTE,
+          ...withUpdatedBy(userId),
+        },
+        select: ventaSelect,
+      });
+    });
+
+    void this.actividadLog.registrarDesdeUsuario(userId, {
+      accion: AccionActividad.ANULAR,
+      entidad: EntidadActividad.VENTA,
+      entidadId: cancelada.id,
+      referencia: cancelada.numero,
+      detalle: `Venta anulada ${cancelada.numero} por ${Number(cancelada.total).toFixed(2)}`,
     });
 
     return mapVenta(cancelada);
@@ -455,18 +740,6 @@ export class VentasService {
       descuentoPorcentaje,
       this.configService.get<number>('impuestos.iva', 22),
     );
-  }
-
-  private async generateNumero(): Promise<string> {
-    const total = await this.prisma.venta.count();
-    return `VEN-${String(total + 1).padStart(4, '0')}`;
-  }
-
-  private async generateNumeroCobranza(
-    tx: Prisma.TransactionClient,
-  ): Promise<string> {
-    const total = await tx.cobranza.count();
-    return `COB-${String(total + 1).padStart(4, '0')}`;
   }
 
   private async ensureCliente(clienteId: string): Promise<void> {

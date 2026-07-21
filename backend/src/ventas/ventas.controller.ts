@@ -3,13 +3,15 @@ import {
   Controller,
   Delete,
   Get,
+  Headers,
   Param,
   ParseUUIDPipe,
   Patch,
   Post,
 } from '@nestjs/common';
-import { Roles } from '../auth/decorators/auth.decorators';
+import { CurrentUser, Roles } from '../auth/decorators/auth.decorators';
 import { ROLES_WRITE_VENTAS } from '../auth/permissions';
+import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
 import { ConfirmarVentaDto, CreateVentaDto, UpdateVentaDto } from './dto/venta.dto';
 import { VentasService } from './ventas.service';
 
@@ -39,8 +41,11 @@ export class VentasController {
 
   @Roles(...ROLES_WRITE_VENTAS)
   @Post()
-  create(@Body() dto: CreateVentaDto) {
-    return this.ventasService.create(dto);
+  create(
+    @Body() dto: CreateVentaDto,
+    @CurrentUser() user: JwtPayload,
+  ) {
+    return this.ventasService.create(dto, user.sub);
   }
 
   @Roles(...ROLES_WRITE_VENTAS)
@@ -48,8 +53,9 @@ export class VentasController {
   update(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: UpdateVentaDto,
+    @CurrentUser() user: JwtPayload,
   ) {
-    return this.ventasService.update(id, dto);
+    return this.ventasService.update(id, dto, user.sub);
   }
 
   @Roles(...ROLES_WRITE_VENTAS)
@@ -63,13 +69,32 @@ export class VentasController {
   confirmar(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: ConfirmarVentaDto,
+    @CurrentUser() user: JwtPayload,
+    @Headers('x-confirmar-credito') confirmarCreditoHeader?: string,
   ) {
-    return this.ventasService.confirmar(id, dto);
+    return this.ventasService.confirmar(
+      id,
+      dto,
+      user.sub,
+      confirmarCreditoHeader === 'true',
+    );
   }
 
   @Roles(...ROLES_WRITE_VENTAS)
   @Post(':id/cancelar')
-  cancelar(@Param('id', ParseUUIDPipe) id: string) {
-    return this.ventasService.cancelar(id);
+  cancelar(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUser() user: JwtPayload,
+  ) {
+    return this.ventasService.cancelar(id, user.sub);
+  }
+
+  @Roles(...ROLES_WRITE_VENTAS)
+  @Post(':id/anular')
+  anular(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUser() user: JwtPayload,
+  ) {
+    return this.ventasService.anular(id, user.sub);
   }
 }

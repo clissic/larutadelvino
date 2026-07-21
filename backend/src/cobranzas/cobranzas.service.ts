@@ -1,10 +1,14 @@
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
 import {
+  AccionActividad,
   ConceptoCuentaCorriente,
+  EntidadActividad,
+  EstadoCobranza,
   EstadoPago,
   EstadoVenta,
   FormaPagoVenta,
@@ -14,13 +18,34 @@ import {
   TerceroTipo,
   TipoMovimientoCuenta,
 } from '../generated/prisma/client';
+import { ActividadLogService } from '../common/actividad-log.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { AlertChequeService } from '../notifications/alert-cheque.service';
+import { AlertInstantService } from '../notifications/alert-instant.service';
+import { buildCobranzaAlertPayload } from '../notifications/cobranza-email.util';
+import {
+  ALERTA_TIPOS,
+  type AlertaPayload,
+} from '../notifications/notifications.types';
+import { withAudit } from '../common/audit.utils';
+import { DocumentoSecuenciaService } from '../common/documento-secuencia.service';
+import { TIPOS_SECUENCIA } from '../common/documento-secuencia.constants';
+import {
+  actualizarEstadoPagoVentaActiva,
+  anularCobranzaEnTransaccion,
+} from './cobranza-anulacion.util';
 import { cobranzaSelect, mapCobranza } from './cobranzas.mapper';
 import { CreateCobranzaDto } from './dto/cobranza.dto';
 
 @Injectable()
 export class CobranzasService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly actividadLog: ActividadLogService,
+    private readonly alertInstantService: AlertInstantService,
+    private readonly alertChequeService: AlertChequeService,
+    private readonly documentoSecuenciaService: DocumentoSecuenciaService,
+  ) {}
 
   async findAll(clienteId?: string) {
     const cobranzas = await this.prisma.cobranza.findMany({
@@ -98,6 +123,7 @@ export class CobranzasService {
         total: true,
         estadoPago: true,
         cobranzasAplicadas: {
+          where: { cobranza: { estado: EstadoCobranza.ACTIVA } },
           select: { montoAplicado: true },
         },
       },
@@ -136,12 +162,15 @@ export class CobranzasService {
     };
   }
 
-  async create(dto: CreateCobranzaDto) {
+  async create(dto: CreateCobranzaDto, userId?: string) {
     await this.ensureCliente(dto.clienteId);
     await this.validateAplicaciones(dto);
 
     const cobranza = await this.prisma.$transaction(async (tx) => {
-      const numeroRecibo = await this.generateNumeroRecibo(tx);
+      const numeroRecibo = await this.documentoSecuenciaService.siguienteNumero(
+        TIPOS_SECUENCIA.COBRANZA,
+        tx,
+      );
 
       const fechaCobroCheque =
         dto.medioPago === MedioPago.CHEQUE && dto.fechaCobroCheque
@@ -157,6 +186,7 @@ export class CobranzasService {
           montoTotal: dto.montoTotal,
           medioPago: dto.medioPago,
           observaciones: dto.observaciones?.trim() || null,
+          ...withAudit(userId),
           aplicaciones: {
             create: dto.aplicaciones.map((aplicacion) => ({
               ventaId: aplicacion.ventaId,
@@ -168,7 +198,7 @@ export class CobranzasService {
       });
 
       for (const aplicacion of dto.aplicaciones) {
-        await this.actualizarEstadoPagoVenta(tx, aplicacion.ventaId);
+        await actualizarEstadoPagoVentaActiva(tx, aplicacion.ventaId);
       }
 
       const cliente = await tx.cliente.findUniqueOrThrow({
@@ -188,6 +218,7 @@ export class CobranzasService {
           referenciaId: created.id,
           monto: dto.montoTotal,
           saldoResultante: nuevoSaldo,
+          ...(userId ? { createdById: userId } : {}),
         },
       });
 
@@ -199,7 +230,45 @@ export class CobranzasService {
       return created;
     });
 
-    return mapCobranza(cobranza);
+    const mapped = mapCobranza(cobranza);
+    void this.alertInstantService.send(
+      ALERTA_TIPOS.COBRANZA_REGISTRADA,
+      buildCobranzaAlertPayload(mapped) as unknown as AlertaPayload,
+      mapped.id,
+    );
+    void this.alertChequeService.processCobranzaChequeIfDue(mapped.id);
+
+    void this.actividadLog.registrarDesdeUsuario(userId, {
+      accion: AccionActividad.REGISTRAR_COBRO,
+      entidad: EntidadActividad.COBRANZA,
+      entidadId: mapped.id,
+      referencia: mapped.numeroRecibo,
+      detalle: `Cobranza registrada ${mapped.numeroRecibo} por ${mapped.montoTotal.toFixed(2)}`,
+    });
+
+    return mapped;
+  }
+
+  async anular(id: string, userId?: string) {
+    const cobranza = await this.findOne(id);
+
+    if (cobranza.estado === EstadoCobranza.ANULADA) {
+      throw new ConflictException('La cobranza ya está anulada');
+    }
+
+    await this.prisma.$transaction(async (tx) => {
+      await anularCobranzaEnTransaccion(tx, id, { userId });
+    });
+
+    void this.actividadLog.registrarDesdeUsuario(userId, {
+      accion: AccionActividad.ANULAR,
+      entidad: EntidadActividad.COBRANZA,
+      entidadId: cobranza.id,
+      referencia: cobranza.numeroRecibo,
+      detalle: `Cobranza anulada ${cobranza.numeroRecibo} por ${cobranza.montoTotal.toFixed(2)}`,
+    });
+
+    return this.findOne(id);
   }
 
   private async validateAplicaciones(dto: CreateCobranzaDto): Promise<void> {
@@ -232,6 +301,7 @@ export class CobranzasService {
         formaPago: true,
         total: true,
         cobranzasAplicadas: {
+          where: { cobranza: { estado: EstadoCobranza.ACTIVA } },
           select: { montoAplicado: true },
         },
       },
@@ -281,49 +351,6 @@ export class CobranzasService {
         );
       }
     }
-  }
-
-  private async actualizarEstadoPagoVenta(
-    tx: Prisma.TransactionClient,
-    ventaId: string,
-  ): Promise<void> {
-    const venta = await tx.venta.findUniqueOrThrow({
-      where: { id: ventaId },
-      select: {
-        total: true,
-        cobranzasAplicadas: {
-          select: { montoAplicado: true },
-        },
-      },
-    });
-
-    const montoPagado = venta.cobranzasAplicadas.reduce(
-      (acc, aplicacion) => acc + Number(aplicacion.montoAplicado),
-      0,
-    );
-    const total = Number(venta.total);
-
-    let estadoPago: EstadoPago;
-
-    if (montoPagado >= total - 0.01) {
-      estadoPago = EstadoPago.PAGADO;
-    } else if (montoPagado > 0) {
-      estadoPago = EstadoPago.PARCIAL;
-    } else {
-      estadoPago = EstadoPago.PENDIENTE;
-    }
-
-    await tx.venta.update({
-      where: { id: ventaId },
-      data: { estadoPago },
-    });
-  }
-
-  private async generateNumeroRecibo(
-    tx: Prisma.TransactionClient,
-  ): Promise<string> {
-    const total = await tx.cobranza.count();
-    return `COB-${String(total + 1).padStart(4, '0')}`;
   }
 
   private async ensureCliente(clienteId: string): Promise<void> {

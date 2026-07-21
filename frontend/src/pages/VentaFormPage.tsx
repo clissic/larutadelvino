@@ -23,6 +23,7 @@ import { calcularTotalesDocumento } from '../utils/documento-totales';
 import { useImpuestosIva } from '../hooks/useImpuestosIva';
 import { precioSinIva, subtotalLineaNeto } from '../utils/impuestos';
 import { formatCantidad } from '../types/stock';
+import { todayIsoDate } from '../utils/fecha';
 import {
   ESTADO_VENTA_BADGE,
   ESTADO_VENTA_LABELS,
@@ -38,8 +39,35 @@ interface LineaForm {
   precioUnitario: string;
 }
 
-function todayIsoDate(): string {
-  return new Date().toISOString().slice(0, 10);
+interface CreditoExcedidoInfo {
+  limite: number;
+  saldoActual: number;
+  nuevoSaldo: number;
+  exceso: number;
+}
+
+function extractCreditoExcedido(err: unknown): CreditoExcedidoInfo | null {
+  if (!(err instanceof ApiError) || err.status !== 409) {
+    return null;
+  }
+
+  const body = err.body as { message?: Record<string, unknown> } | undefined;
+  const payload = body?.message;
+
+  if (
+    payload &&
+    typeof payload === 'object' &&
+    payload.codigo === 'CREDITO_EXCEDIDO'
+  ) {
+    return {
+      limite: Number(payload.limite),
+      saldoActual: Number(payload.saldoActual),
+      nuevoSaldo: Number(payload.nuevoSaldo),
+      exceso: Number(payload.exceso),
+    };
+  }
+
+  return null;
 }
 
 function emptyLinea(): LineaForm {
@@ -84,6 +112,7 @@ export function VentaFormPage() {
   const [fechaEntrega, setFechaEntrega] = useState('');
   const [formaPago, setFormaPago] = useState<FormaPagoVenta>('CONTADO');
   const [medioPago, setMedioPago] = useState<MedioPago>('EFECTIVO');
+  const [fechaCobroCheque, setFechaCobroCheque] = useState(todayIsoDate());
   const [descuento, setDescuento] = useState('0');
   const [descuentoPorcentaje, setDescuentoPorcentaje] = useState('0');
   const [observaciones, setObservaciones] = useState('');
@@ -99,6 +128,9 @@ export function VentaFormPage() {
     Array<{ productoId: string; cantidad: number; precioUnitario: number }>
   >([]);
   const [error, setError] = useState<string | null>(null);
+  const [creditoExcedido, setCreditoExcedido] = useState<CreditoExcedidoInfo | null>(
+    null,
+  );
 
   const readonly = !canEdit || estado !== 'BORRADOR';
   const ivaPorcentaje = useImpuestosIva();
@@ -574,6 +606,33 @@ export function VentaFormPage() {
     }
   }
 
+  async function ejecutarConfirmar(confirmarExcesoCredito = false) {
+    if (!id) {
+      return;
+    }
+
+    if (
+      formaPago === 'CONTADO' &&
+      medioPago === 'CHEQUE' &&
+      !fechaCobroCheque
+    ) {
+      setError('Indicá la fecha de cobro del cheque');
+      return;
+    }
+
+    await ventasService.update(id, buildPayload());
+    await ventasService.confirmar(id, {
+      formaPago,
+      medioPago: formaPago === 'CONTADO' ? medioPago : undefined,
+      fechaCobroCheque:
+        formaPago === 'CONTADO' && medioPago === 'CHEQUE'
+          ? fechaCobroCheque
+          : undefined,
+      confirmarExcesoCredito,
+    });
+    navigate('/ventas');
+  }
+
   async function handleConfirmar() {
     if (!id) {
       return;
@@ -581,6 +640,7 @@ export function VentaFormPage() {
 
     setConfirming(true);
     setError(null);
+    setCreditoExcedido(null);
 
     const errorStock = validarStockLineas();
     if (errorStock) {
@@ -590,15 +650,34 @@ export function VentaFormPage() {
     }
 
     try {
-      await ventasService.update(id, buildPayload());
-      await ventasService.confirmar(id);
-      navigate('/ventas');
+      await ejecutarConfirmar(false);
+    } catch (err) {
+      const credito = extractCreditoExcedido(err);
+      if (credito) {
+        setCreditoExcedido(credito);
+      } else {
+        setError(
+          err instanceof ApiError ? err.message : 'No se pudo confirmar la venta',
+        );
+      }
+    } finally {
+      setConfirming(false);
+    }
+  }
+
+  async function handleConfirmarConExcesoCredito() {
+    setConfirming(true);
+    setError(null);
+
+    try {
+      await ejecutarConfirmar(true);
     } catch (err) {
       setError(
         err instanceof ApiError ? err.message : 'No se pudo confirmar la venta',
       );
     } finally {
       setConfirming(false);
+      setCreditoExcedido(null);
     }
   }
 
@@ -847,6 +926,23 @@ export function VentaFormPage() {
                     </option>
                   ))}
                 </select>
+              </div>
+            ) : null}
+
+            {formaPago === 'CONTADO' && medioPago === 'CHEQUE' ? (
+              <div className="col-md-4">
+                <label htmlFor="fechaCobroCheque" className="form-label">
+                  Fecha cobro cheque
+                </label>
+                <input
+                  id="fechaCobroCheque"
+                  type="date"
+                  className="form-control"
+                  value={fechaCobroCheque}
+                  onChange={(e) => setFechaCobroCheque(e.target.value)}
+                  disabled={readonly}
+                  required
+                />
               </div>
             ) : null}
 
@@ -1282,6 +1378,68 @@ export function VentaFormPage() {
             ) : null}
           </div>
         </div>
+      ) : null}
+
+      {creditoExcedido ? (
+        <>
+          <div className="modal-backdrop fade show" />
+          <div className="modal fade show d-block" tabIndex={-1} role="dialog">
+            <div className="modal-dialog modal-dialog-centered">
+              <div className="modal-content">
+                <div className="modal-header">
+                  <h5 className="modal-title">Límite de crédito excedido</h5>
+                  <button
+                    type="button"
+                    className="btn-close"
+                    onClick={() => setCreditoExcedido(null)}
+                    disabled={confirming}
+                    aria-label="Cerrar"
+                  />
+                </div>
+                <div className="modal-body">
+                  <p>
+                    El cliente supera su límite de crédito. ¿Deseás confirmar la
+                    venta de todas formas?
+                  </p>
+                  <ul className="mb-0">
+                    <li>
+                      Límite: <strong>{formatMoneda(creditoExcedido.limite)}</strong>
+                    </li>
+                    <li>
+                      Saldo actual:{' '}
+                      <strong>{formatMoneda(creditoExcedido.saldoActual)}</strong>
+                    </li>
+                    <li>
+                      Saldo tras venta:{' '}
+                      <strong>{formatMoneda(creditoExcedido.nuevoSaldo)}</strong>
+                    </li>
+                    <li className="text-danger">
+                      Exceso: <strong>{formatMoneda(creditoExcedido.exceso)}</strong>
+                    </li>
+                  </ul>
+                </div>
+                <div className="modal-footer">
+                  <button
+                    type="button"
+                    className="btn btn-outline-secondary"
+                    onClick={() => setCreditoExcedido(null)}
+                    disabled={confirming}
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-warning"
+                    onClick={() => void handleConfirmarConExcesoCredito()}
+                    disabled={confirming}
+                  >
+                    {confirming ? 'Confirmando...' : 'Confirmar igualmente'}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </>
       ) : null}
     </>
   );

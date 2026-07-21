@@ -1,5 +1,4 @@
 import {
-
   BadRequestException,
 
   ConflictException,
@@ -11,10 +10,11 @@ import {
 } from '@nestjs/common';
 
 import {
-
+  AccionActividad,
   ConceptoCuentaCorriente,
 
   EstadoCompra,
+  EntidadActividad,
 
   MedioPago,
 
@@ -27,8 +27,26 @@ import {
   TipoMovimientoCuenta,
 
 } from '../generated/prisma/client';
+import { ActividadLogService } from '../common/actividad-log.service';
 
 import { PrismaService } from '../prisma/prisma.service';
+
+import { withAudit, withUpdatedBy } from '../common/audit.utils';
+
+import { DocumentoSecuenciaService } from '../common/documento-secuencia.service';
+
+import { TIPOS_SECUENCIA } from '../common/documento-secuencia.constants';
+
+import { AlertChequeService } from '../notifications/alert-cheque.service';
+
+import { AlertInstantService } from '../notifications/alert-instant.service';
+
+import { buildPagoProveedorAlertPayload } from '../notifications/pago-proveedor-email.util';
+
+import {
+  ALERTA_TIPOS,
+  type AlertaPayload,
+} from '../notifications/notifications.types';
 
 import { CreateProveedorDto } from './dto/create-proveedor.dto';
 
@@ -116,7 +134,13 @@ interface LedgerSourceEntry {
 
 export class ProveedoresService {
 
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly actividadLog: ActividadLogService,
+    private readonly alertInstantService: AlertInstantService,
+    private readonly alertChequeService: AlertChequeService,
+    private readonly documentoSecuenciaService: DocumentoSecuenciaService,
+  ) {}
 
 
 
@@ -384,7 +408,11 @@ export class ProveedoresService {
 
 
 
-  async registrarPago(id: string, dto: RegistrarPagoProveedorDto) {
+  async registrarPago(
+    id: string,
+    dto: RegistrarPagoProveedorDto,
+    userId?: string,
+  ) {
 
     await this.ensureProveedorExists(id);
 
@@ -406,7 +434,11 @@ export class ProveedoresService {
 
     const pago = await this.prisma.$transaction(async (tx) => {
 
-      const numeroRecibo = await this.generateNumeroRecibo(tx);
+      const numeroRecibo =
+        await this.documentoSecuenciaService.siguienteNumero(
+          TIPOS_SECUENCIA.PAGO_PROVEEDOR,
+          tx,
+        );
 
 
 
@@ -427,6 +459,8 @@ export class ProveedoresService {
           fechaCobroCheque,
 
           observaciones: dto.observaciones?.trim() || null,
+
+          ...withAudit(userId),
 
         },
 
@@ -470,6 +504,8 @@ export class ProveedoresService {
 
           saldoResultante: nuevoSaldo,
 
+          ...(userId ? { createdById: userId } : {}),
+
         },
 
       });
@@ -482,7 +518,12 @@ export class ProveedoresService {
 
 
 
-    return {
+    const proveedor = await this.prisma.proveedor.findFirst({
+      where: { id, deletedAt: null },
+      select: { razonSocial: true, codigo: true },
+    });
+
+    const result = {
 
       id: pago.id,
 
@@ -502,11 +543,40 @@ export class ProveedoresService {
 
     };
 
+    if (proveedor) {
+      void this.alertInstantService.send(
+        ALERTA_TIPOS.PAGO_PROVEEDOR_REGISTRADO,
+        buildPagoProveedorAlertPayload({
+          id: pago.id,
+          numeroRecibo: pago.numeroRecibo,
+          proveedorCodigo: proveedor.codigo,
+          proveedorNombre: proveedor.razonSocial,
+          fecha: pago.fecha,
+          monto: Number(pago.monto),
+          medioPago: pago.medioPago,
+          fechaCobroCheque: pago.fechaCobroCheque,
+          observaciones: pago.observaciones,
+        }) as unknown as AlertaPayload,
+        pago.id,
+      );
+      void this.alertChequeService.processPagoChequeIfDue(pago.id);
+    }
+
+    void this.actividadLog.registrarDesdeUsuario(userId, {
+      accion: AccionActividad.REGISTRAR_PAGO,
+      entidad: EntidadActividad.PAGO_PROVEEDOR,
+      entidadId: pago.id,
+      referencia: pago.numeroRecibo,
+      detalle: `Pago registrado a proveedor por ${monto.toFixed(2)}`,
+    });
+
+    return result;
+
   }
 
 
 
-  async create(dto: CreateProveedorDto) {
+  async create(dto: CreateProveedorDto, userId?: string) {
 
     if (dto.rut) {
 
@@ -516,7 +586,9 @@ export class ProveedoresService {
 
 
 
-    const codigo = await this.generateCodigo();
+    const codigo = await this.documentoSecuenciaService.siguienteNumero(
+      TIPOS_SECUENCIA.PROVEEDOR,
+    );
 
 
 
@@ -538,6 +610,8 @@ export class ProveedoresService {
 
         email: dto.email?.trim() || null,
 
+        ...withAudit(userId),
+
       },
 
       select: proveedorSelect,
@@ -546,15 +620,23 @@ export class ProveedoresService {
 
 
 
+    void this.actividadLog.registrarDesdeUsuario(userId, {
+      accion: AccionActividad.CREAR,
+      entidad: EntidadActividad.PROVEEDOR,
+      entidadId: proveedor.id,
+      referencia: proveedor.codigo,
+      detalle: `Proveedor creado: ${proveedor.codigo} - ${proveedor.razonSocial}`,
+    });
+
     return mapProveedor(proveedor);
 
   }
 
 
 
-  async update(id: string, dto: UpdateProveedorDto) {
+  async update(id: string, dto: UpdateProveedorDto, userId?: string) {
 
-    await this.findOne(id);
+    const proveedor = await this.findOne(id);
 
 
 
@@ -596,6 +678,8 @@ export class ProveedoresService {
 
           email: dto.email !== undefined ? dto.email?.trim() || null : undefined,
 
+          ...withUpdatedBy(userId),
+
         },
 
         select: proveedorSelect,
@@ -603,6 +687,14 @@ export class ProveedoresService {
       });
 
 
+
+      void this.actividadLog.registrarDesdeUsuario(userId, {
+        accion: AccionActividad.MODIFICAR,
+        entidad: EntidadActividad.PROVEEDOR,
+        entidadId: proveedor.id,
+        referencia: proveedor.codigo,
+        detalle: `Proveedor actualizado: ${proveedor.codigo} - ${proveedor.razonSocial}`,
+      });
 
       return mapProveedor(
 
@@ -622,9 +714,9 @@ export class ProveedoresService {
 
 
 
-  async remove(id: string) {
+  async remove(id: string, userId?: string) {
 
-    await this.findOne(id);
+    const proveedor = await this.findOne(id);
 
 
 
@@ -634,6 +726,14 @@ export class ProveedoresService {
 
       data: { deletedAt: new Date(), activo: false },
 
+    });
+
+    void this.actividadLog.registrarDesdeUsuario(userId, {
+      accion: AccionActividad.ELIMINAR,
+      entidad: EntidadActividad.PROVEEDOR,
+      entidadId: proveedor.id,
+      referencia: proveedor.codigo,
+      detalle: `Proveedor eliminado: ${proveedor.codigo} - ${proveedor.razonSocial}`,
     });
 
 
@@ -841,30 +941,6 @@ export class ProveedoresService {
   private roundMoney(value: number): number {
 
     return Math.round(value * 100) / 100;
-
-  }
-
-
-
-  private async generateNumeroRecibo(
-
-    tx: Prisma.TransactionClient,
-
-  ): Promise<string> {
-
-    const total = await tx.pagoProveedor.count();
-
-    return `PAG-${String(total + 1).padStart(4, '0')}`;
-
-  }
-
-
-
-  private async generateCodigo(): Promise<string> {
-
-    const total = await this.prisma.proveedor.count();
-
-    return `PROV-${String(total + 1).padStart(4, '0')}`;
 
   }
 

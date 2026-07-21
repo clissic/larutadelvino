@@ -16,6 +16,7 @@ export interface Producto {
   precioCompra: number;
   precioVenta: number;
   precioDeposito: number | null;
+  envaseRetornable: boolean;
   activo: boolean;
   categoriaId: string | null;
   categoriaNombre: string | null;
@@ -35,6 +36,7 @@ export interface ProductoPayload {
   precioCompra: number;
   precioVenta: number;
   precioDeposito?: number;
+  envaseRetornable?: boolean;
   activo?: boolean;
   categoriaId: string;
 }

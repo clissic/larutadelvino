@@ -1,6 +1,6 @@
 # Gestión comercial
 
-Sistema de gestión para una distribuidora de vinos: catálogo, compras, ventas, stock, cobranzas, proveedores, notas de crédito y panel de control.
+Sistema de gestión para una distribuidora de vinos: catálogo, compras, ventas, stock, clientes, proveedores, notas de crédito, **caja** (cobranzas, pagos y liquidez) y panel de control.
 
 ## Stack tecnológico
 
@@ -13,24 +13,44 @@ Sistema de gestión para una distribuidora de vinos: catálogo, compras, ventas,
 
 ## Módulos implementados
 
-| Módulo              | Descripción breve |
-| ------------------- | ----------------- |
-| **Dashboard**       | KPIs financieros y operativos, gráficos de ventas/compras/stock, histórico mensual |
-| **Productos**       | Catálogo de vinos (línea, presentación, categoría, bodega/proveedor) |
-| **Proveedores**     | Maestro de proveedores y bodegas, saldo de crédito NC |
-| **Compras**         | Ingreso de mercadería y envases, aplicación de crédito del proveedor |
-| **Notas de crédito**| NC de envases (operativas), metas y mailing (estructura preparada) |
-| **Ventas**          | Salida de mercadería, envases vendidos/recibidos, contado o cuenta corriente |
-| **Stock**           | Stock actual y movimientos por producto/ubicación (solo mercadería en pantalla) |
-| **Clientes**        | Maestro y cuenta corriente |
-| **Cobranzas**       | Cobros manuales y automáticos (venta al contado) |
-| **Usuarios**        | Gestión de accesos (solo `ADMIN`) |
+| Módulo               | Ruta | Descripción breve |
+| -------------------- | ---- | ----------------- |
+| **Dashboard**        | `/` | KPIs financieros y operativos, márgenes (real y catálogo), gráficos e histórico mensual |
+| **Productos**        | `/productos` | Catálogo de vinos (línea, presentación, categoría, bodega/proveedor). Precios de referencia **c/IVA** |
+| **Clientes**         | `/clientes` | Maestro y cuenta corriente |
+| **Proveedores**      | `/proveedores` | Maestro de proveedores y bodegas, crédito NC (s/IVA), cuenta corriente y pagos |
+| **Compras**          | `/compras` | Flujo borrador → solicitada → recibida; mercadería y envases; crédito del proveedor |
+| **Notas de crédito** | `/notas-credito` | NC de envases (operativas), metas y mailing (estructura preparada) |
+| **Ventas**           | `/ventas` | Salida de mercadería, envases vendidos/recibidos, contado o cuenta corriente |
+| **Stock**            | `/stock` | Stock actual y movimientos por producto/ubicación (solo mercadería en pantalla) |
+| **Caja**             | `/caja` | Liquidez mensual, cobranzas y pagos por período, reparto semanal de ganancias |
+| **Usuarios**         | `/usuarios` | Gestión de accesos (solo `ADMIN` o `DEV`) |
+| **Desarrollador**    | `/desarrollador` | Herramientas avanzadas (solo `DEV`): usuarios, registro de actividad y reset transaccional |
+| **Alertas (email)**  | — | Emails instantáneos (ventas, compras, NC, stock) + resumen semanal y cheques vía Gmail |
+
+La ruta `/cobranzas` redirige a `/caja/cobranzas`.
+
+### Caja (`/caja`)
+
+| Pestaña | Contenido |
+| ------- | --------- |
+| **Resumen** | Cobros y pagos del mes (fecha efectiva), ganancia líquida, movimientos y reparto semanal manual |
+| **Cobranzas** | Filtro por período y cliente; registro de cobros (misma API que cobranzas) |
+| **Pagos** | Filtro por período y proveedor; registro de pagos a proveedores |
+
+**Fecha efectiva** (liquidez): efectivo/transferencia usa la fecha del documento; cheques usan `fechaCobroCheque`. La cuenta corriente de clientes y proveedores sigue usando la fecha contable del movimiento.
+
+**Reparto semanal:** período ISO (lunes–domingo), destinos vendedor / empresa / propietario, basado en ganancia bruta de la semana. Crear o eliminar líneas solo `ADMIN`.
+
+Detalle en [`docs/business-rules.md`](docs/business-rules.md) (sección 8.1).
 
 Las reglas de negocio detalladas están en [`docs/business-rules.md`](docs/business-rules.md).
 
 ## Indicadores del dashboard
 
-El panel en `/` usa un selector de **mes/año**. Los montos pueden mostrarse **con IVA (c/IVA)** o **sin IVA (s/IVA)** según el indicador; eso aparece en la etiqueta de cada tarjeta.
+El panel en `/` usa un selector de **mes/año**. Los montos pueden mostrarse **con IVA (c/IVA)** o **sin IVA (s/IVA)** según el indicador; eso aparece en la etiqueta de cada tarjeta. Los precios de catálogo y totales facturados suelen ser c/IVA; ganancia bruta, CPV y valor de stock usan base s/IVA.
+
+El histórico de 12 meses combina snapshots persistidos (`ResumenMensual`) con el mes actual en vivo. El backend programa un cierre automático del mes anterior (día 1 a las 05:00) y también puede generar el snapshot al iniciar si falta el del mes previo.
 
 Reglas de cálculo detalladas: [`docs/business-rules.md`](docs/business-rules.md) (sección 9).
 
@@ -119,7 +139,7 @@ Pueden sumarse pequeñas diferencias por envases en la venta, redondeos, promedi
 
 | Gráfico | Contenido |
 | ------- | --------- |
-| **Histórico mensual** | Últimos 12 meses: ventas (c/IVA), ganancia bruta (s/IVA), cuentas por cobrar (c/IVA). Meses cerrados desde snapshot; mes actual en vivo. |
+| **Histórico mensual** | Últimos 12 meses: ventas (c/IVA), ganancia bruta (s/IVA), cuentas por cobrar (c/IVA). Meses cerrados en `ResumenMensual`; mes actual en vivo. |
 | **Ventas por día** | Monto vendido (c/IVA), acumulado y cantidad de pedidos. |
 | **Compras por día** | Compras recibidas (c/IVA) por día. |
 | **Ventas vs compras** | Comparación diaria ventas (c/IVA) vs compras (c/IVA). |
@@ -140,36 +160,61 @@ Pueden sumarse pequeñas diferencias por envases en la venta, redondeos, promedi
 | `DASHBOARD_STOCK_ROTATION_HIGH` | Rotación “alta” | `0.67` |
 | `DASHBOARD_STOCK_ROTATION_LOW` | Rotación “baja” | `0.25` |
 
+## Registro de actividad (logger)
+
+Auditoría **append-only** de la plataforma: registra quién hizo qué y cuándo. Solo el rol `DEV` puede consultarlo desde `/desarrollador` → pestaña **Actividad**.
+
+| Aspecto | Detalle |
+| ------- | ------- |
+| Escritura | El backend registra cada operación relevante (login/logout, altas, modificaciones, bajas, confirmaciones, anulaciones, cobros, pagos, reset, etc.) |
+| Lectura | `GET /api/dev/actividad` con paginación y filtros (fecha, usuario, entidad, acción, búsqueda) — solo `DEV` |
+| Datos | Fecha `dd/mm/aaaa` y hora `HH:mm` (zona `America/Montevideo`); nombre del usuario denormalizado al momento del evento |
+| Resiliencia | Si el log falla, la operación de negocio **no** se revierte |
+| Persistencia | Los registros **no** se borran con el reset transaccional (se conserva la auditoría) |
+| Seguridad | Nunca se registran contraseñas ni tokens |
+
+Detalle en [`docs/business-rules.md`](docs/business-rules.md) (sección 10.1).
+
 ## Estructura del monorepo
 
 ```
 LaRutaDelVino/
 ├── frontend/
 │   ├── src/
-│   │   ├── components/     # UI por dominio (dashboard, stock, compras, …)
+│   │   ├── components/     # UI por dominio (dashboard, caja, stock, compras, …)
+│   │   ├── config/         # Navegación y configuración de UI
+│   │   ├── context/        # Auth y estado global
+│   │   ├── layouts/        # Shell principal (sidebar, navbar)
+│   │   ├── lib/            # Utilidades (permisos, períodos de caja, semanas ISO)
 │   │   ├── pages/          # Pantallas y rutas
 │   │   ├── services/       # Cliente API
 │   │   ├── types/          # Tipos compartidos del frontend
+│   │   ├── utils/          # Helpers (p. ej. etiquetas IVA en indicadores)
 │   │   └── routes/         # React Router
 │   └── .env.example
 ├── backend/
 │   ├── prisma/
 │   │   ├── schema.prisma
 │   │   ├── migrations/
+│   │   ├── scripts/        # Utilidades (p. ej. reset transaccional)
 │   │   └── seed.ts
 │   ├── src/
 │   │   ├── auth/
-│   │   ├── dashboard/
-│   │   ├── productos/
-│   │   ├── proveedores/
-│   │   ├── compras/
-│   │   ├── notas-credito-proveedor/
-│   │   ├── ventas/
-│   │   ├── stock/
+│   │   ├── caja/           # Liquidez, movimientos, reparto de ganancias
+│   │   ├── categorias/
 │   │   ├── clientes/
 │   │   ├── cobranzas/
-│   │   ├── usuarios/
+│   │   ├── common/         # CPV, márgenes de catálogo, IVA, fechas de caja, registro de actividad
+│   │   ├── compras/
 │   │   ├── config/
+│   │   ├── dashboard/
+│   │   ├── dev/            # Herramientas DEV: reset transaccional y consulta de actividad
+│   │   ├── notas-credito-proveedor/
+│   │   ├── productos/
+│   │   ├── proveedores/
+│   │   ├── stock/
+│   │   ├── usuarios/
+│   │   ├── ventas/
 │   │   └── prisma/
 │   └── .env.example
 ├── docs/
@@ -206,12 +251,22 @@ Variables relevantes además de la base de datos y JWT:
 
 | Variable | Descripción | Default |
 | -------- | ----------- | ------- |
+| `DATABASE_URL` | Conexión PostgreSQL | — |
+| `CORS_ORIGIN` | Origen(es) del frontend (separar por coma) | `http://localhost:5173` |
+| `JWT_SECRET` / `JWT_EXPIRES_IN` | Token de sesión | `1d` |
 | `IMPUESTOS_IVA` | IVA para cálculos de documentos | `22` |
 | `DASHBOARD_DIAS_CREDITO` | Días para considerar deuda vencida | `30` |
 | `DASHBOARD_STOCK_UMBRAL` | Umbral de stock bajo en dashboard | `12` |
 | `DASHBOARD_STOCK_ROTATION_HIGH` | Umbral de rotación de stock “alta” | `0.67` |
 | `DASHBOARD_STOCK_ROTATION_LOW` | Umbral de rotación de stock “baja” | `0.25` |
 | `SEED_ADMIN_EMAIL` / `SEED_ADMIN_PASSWORD` | Usuario admin inicial del seed | — |
+| `ALERTS_ENABLED` | Activa alertas por email | `false` |
+| `ALERTS_TO` | Destinatarios (separar por coma) | — |
+| `GOOGLE_EMAIL` / `GOOGLE_PASS` | Gmail y contraseña de aplicación | — |
+| `ALERTS_WEEKLY_CRON` | Resumen semanal (domingo 20:00) | `0 20 * * 0` |
+| `ALERTS_CHEQUE_CRON` | Cheques con fecha efectiva hoy | `0 7 * * *` |
+
+Con `ALERTS_ENABLED=false` o sin credenciales Gmail, las operaciones del sistema no se ven afectadas.
 
 **Frontend**:
 
@@ -233,6 +288,13 @@ npm run prisma:seed
 
 El cliente Prisma se genera en `backend/src/generated/prisma` (también vía `postinstall`).
 
+**Reset de datos transaccionales** (desarrollo): conserva maestros y borra operaciones.
+
+```bash
+cd backend
+npm run prisma:reset-transaccional
+```
+
 ## Ejecución en desarrollo
 
 ```bash
@@ -248,6 +310,8 @@ npm run dev:frontend
 | Frontend   | http://localhost:5173 |
 | API        | http://localhost:3000/api |
 | Health     | http://localhost:3000/api/health |
+
+La API REST está bajo el prefijo `/api`. Módulos principales: `auth`, `dashboard`, `productos`, `clientes`, `proveedores`, `compras`, `ventas`, `stock`, `cobranzas`, `caja`, `notas-credito-proveedor`, `usuarios`, `dev` (herramientas y actividad, solo `DEV`).
 
 ## Scripts disponibles
 
@@ -271,13 +335,15 @@ npm run dev:frontend
 | `prisma:migrate`  | Aplicar migraciones |
 | `prisma:seed`     | Datos iniciales |
 | `prisma:studio`   | Prisma Studio |
+| `prisma:reset-transaccional` | Borra datos transaccionales (compras, ventas, stock, cobranzas, pagos, NC, caja, CC). **Conserva** maestros (productos, clientes, proveedores, usuarios). Requiere confirmación implícita vía el script |
 
 ## Roles de acceso (resumen)
 
-| Rol    | Escritura |
-| ------ | --------- |
-| `ADMIN` | Catálogo, compras, stock, proveedores, productos, usuarios; ventas y cobranzas |
-| `USER`  | Ventas y cobranzas; lectura en el resto |
+| Rol | Escritura |
+| --- | --------- |
+| `DEV` | Todo lo de `ADMIN` + sección **Desarrollador** (registro de actividad y reset transaccional) |
+| `ADMIN` | Catálogo, compras, stock, proveedores, productos, notas de crédito, usuarios; ventas y cobranzas; pagos a proveedores y reparto en Caja |
+| `USER` | Ventas y cobranzas; lectura en el resto |
 | `GUEST` | Solo lectura |
 
 Detalle en [`docs/business-rules.md`](docs/business-rules.md).
@@ -285,4 +351,7 @@ Detalle en [`docs/business-rules.md`](docs/business-rules.md).
 ## Documentación
 
 - **Indicadores del dashboard:** sección [Indicadores del dashboard](#indicadores-del-dashboard) en este README.
+- **Caja y cobranzas:** [`docs/business-rules.md`](docs/business-rules.md) (secciones 8 y 8.1).
+- **Registro de actividad (logger):** sección [Registro de actividad (logger)](#registro-de-actividad-logger) en este README y [`docs/business-rules.md`](docs/business-rules.md) (sección 10.1).
+- **Alertas por email:** [`docs/business-rules.md`](docs/business-rules.md) (sección 15).
 - **Reglas de negocio:** [`docs/business-rules.md`](docs/business-rules.md)

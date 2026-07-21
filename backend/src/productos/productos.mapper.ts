@@ -15,6 +15,7 @@ const productoSelect = {
   precioCompra: true,
   precioVenta: true,
   precioDeposito: true,
+  envaseRetornable: true,
   activo: true,
   categoriaId: true,
   createdAt: true,
@@ -54,6 +55,7 @@ export function mapProducto(producto: ProductoResponse) {
       producto.precioDeposito !== null
         ? Number(producto.precioDeposito)
         : null,
+    envaseRetornable: producto.envaseRetornable,
     activo: producto.activo,
     categoriaId: producto.categoriaId,
     categoriaNombre: producto.categoria?.nombre ?? null,

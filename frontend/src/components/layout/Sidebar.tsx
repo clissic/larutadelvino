@@ -1,7 +1,7 @@
 import { NavLink } from 'react-router-dom';
 import { NAV_ITEMS } from '../../config/navigation';
 import { useAuth } from '../../context/AuthContext';
-import { canManageUsuarios } from '../../lib/permissions';
+import { canAccessDesarrollador, canManageUsuarios } from '../../lib/permissions';
 import { SIDEBAR_OFFCANVAS_ID } from './TopNavbar';
 
 interface SidebarProps {
@@ -19,9 +19,15 @@ function closeMobileSidebar() {
 
 export function Sidebar({ className = '', dismissOffcanvas = false }: SidebarProps) {
   const { user } = useAuth();
-  const navItems = NAV_ITEMS.filter(
-    (item) => !item.adminOnly || canManageUsuarios(user?.rol),
-  );
+  const navItems = NAV_ITEMS.filter((item) => {
+    if (item.devOnly && !canAccessDesarrollador(user?.rol)) {
+      return false;
+    }
+    if (item.adminOnly && !canManageUsuarios(user?.rol)) {
+      return false;
+    }
+    return true;
+  });
 
   return (
     <aside className={`app-sidebar ${className}`.trim()}>

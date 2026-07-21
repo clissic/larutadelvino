@@ -26,6 +26,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [isLoading, setIsLoading] = useState(true);
 
   const logout = useCallback(() => {
+    void authService.logout().catch(() => undefined);
     authStorage.clearToken();
     setUser(null);
   }, []);

@@ -23,13 +23,17 @@ import { ClientesModule } from './clientes/clientes.module';
 import { CobranzasModule } from './cobranzas/cobranzas.module';
 import { ComprasModule } from './compras/compras.module';
 import { DashboardModule } from './dashboard/dashboard.module';
+import { DevModule } from './dev/dev.module';
 import { NotasCreditoProveedorModule } from './notas-credito-proveedor/notas-credito-proveedor.module';
 import { PrismaModule } from './prisma/prisma.module';
+import { CommonModule } from './common/common.module';
 import { ProductosModule } from './productos/productos.module';
 import { ProveedoresModule } from './proveedores/proveedores.module';
 import { StockModule } from './stock/stock.module';
+import { TransferenciasModule } from './transferencias/transferencias.module';
 import { UsuariosModule } from './usuarios/usuarios.module';
 import { VentasModule } from './ventas/ventas.module';
+import { NotificationsModule } from './notifications/notifications.module';
 
 
 
@@ -50,6 +54,8 @@ import { VentasModule } from './ventas/ventas.module';
     ScheduleModule.forRoot(),
 
     PrismaModule,
+
+    CommonModule,
 
     AuthModule,
 
@@ -73,9 +79,15 @@ import { VentasModule } from './ventas/ventas.module';
 
     StockModule,
 
+    TransferenciasModule,
+
+    DevModule,
+
     UsuariosModule,
 
     VentasModule,
+
+    NotificationsModule,
 
   ],
 

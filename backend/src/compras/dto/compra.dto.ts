@@ -69,6 +69,10 @@ export class CreateCompraDto {
   @IsOptional()
   usarCredito?: boolean;
 
+  @IsBoolean()
+  @IsOptional()
+  compraHistorica?: boolean;
+
   @IsArray()
   @ArrayMinSize(1)
   @ValidateNested({ each: true })

@@ -1,3 +1,4 @@
+import { formatFechaHora } from '../../utils/fecha';
 import { useEffect, useMemo, useState } from 'react';
 import type { MovimientoStockItem } from '../../types/stock';
 import { formatCantidad, labelTipoMovimiento } from '../../types/stock';
@@ -6,17 +7,21 @@ const PAGE_SIZE = 10;
 
 interface MovimientosTableProps {
   movimientos: MovimientoStockItem[];
+  canEdit?: boolean;
+  onEdit?: (movimiento: MovimientoStockItem) => void;
+  onDelete?: (movimiento: MovimientoStockItem) => void;
+  deletingId?: string | null;
 }
 
-function formatFecha(fecha: string): string {
-  return new Intl.DateTimeFormat('es-AR', {
-    dateStyle: 'short',
-    timeStyle: 'short',
-  }).format(new Date(fecha));
-}
-
-export function MovimientosTable({ movimientos }: MovimientosTableProps) {
+export function MovimientosTable({
+  movimientos,
+  canEdit = false,
+  onEdit,
+  onDelete,
+  deletingId = null,
+}: MovimientosTableProps) {
   const [currentPage, setCurrentPage] = useState(1);
+  const showActions = canEdit && (onEdit || onDelete);
 
   const totalPages = Math.max(1, Math.ceil(movimientos.length / PAGE_SIZE));
 
@@ -61,12 +66,13 @@ export function MovimientosTable({ movimientos }: MovimientosTableProps) {
               <th>Ubicación</th>
               <th className="text-end">Cantidad</th>
               <th>Motivo</th>
+              {showActions ? <th className="text-end">Acciones</th> : null}
             </tr>
           </thead>
           <tbody>
             {paginatedMovimientos.map((mov) => (
               <tr key={mov.id}>
-                <td>{formatFecha(mov.fecha)}</td>
+                <td>{formatFechaHora(mov.fecha)}</td>
                 <td>
                   <span className="badge text-bg-secondary">
                     {labelTipoMovimiento(mov.tipo)}
@@ -98,6 +104,46 @@ export function MovimientosTable({ movimientos }: MovimientosTableProps) {
                   </span>
                 </td>
                 <td className="text-muted small">{mov.motivo ?? '—'}</td>
+                {showActions ? (
+                  <td className="text-end">
+                    {mov.esEditable ? (
+                      <div className="btn-group btn-group-sm">
+                        {onEdit ? (
+                          <button
+                            type="button"
+                            className="btn btn-outline-primary"
+                            title="Modificar"
+                            onClick={() => onEdit(mov)}
+                            disabled={deletingId === mov.id}
+                          >
+                            <i className="bi bi-pencil" />
+                          </button>
+                        ) : null}
+                        {onDelete ? (
+                          <button
+                            type="button"
+                            className="btn btn-outline-danger"
+                            title="Eliminar"
+                            onClick={() => onDelete(mov)}
+                            disabled={deletingId === mov.id}
+                          >
+                            {deletingId === mov.id ? (
+                              <span
+                                className="spinner-border spinner-border-sm"
+                                role="status"
+                                aria-hidden="true"
+                              />
+                            ) : (
+                              <i className="bi bi-trash" />
+                            )}
+                          </button>
+                        ) : null}
+                      </div>
+                    ) : (
+                      <span className="text-muted small">—</span>
+                    )}
+                  </td>
+                ) : null}
               </tr>
             ))}
           </tbody>

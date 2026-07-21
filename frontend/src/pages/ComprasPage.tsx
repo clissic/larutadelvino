@@ -18,6 +18,7 @@ export function ComprasPage() {
   const [error, setError] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Compra | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [anulandoId, setAnulandoId] = useState<string | null>(null);
 
   const loadCompras = useCallback(async () => {
     setLoading(true);
@@ -60,6 +61,30 @@ export function ComprasPage() {
     }
   }
 
+  async function handleAnular(compra: Compra) {
+    const mensaje = compra.esHistorica
+      ? `¿Anular la compra histórica ${compra.numero}? Se revertirán los movimientos de stock asociados.`
+      : `¿Anular la compra ${compra.numero}? Se revertirán stock y movimientos contables.`;
+
+    if (!window.confirm(mensaje)) {
+      return;
+    }
+
+    setAnulandoId(compra.id);
+    setError(null);
+
+    try {
+      await comprasService.anular(compra.id);
+      await loadCompras();
+    } catch (err) {
+      setError(
+        err instanceof ApiError ? err.message : 'No se pudo anular la compra',
+      );
+    } finally {
+      setAnulandoId(null);
+    }
+  }
+
   return (
     <>
       <PageHeader
@@ -91,6 +116,8 @@ export function ComprasPage() {
           compras={compras}
           canEdit={canEdit}
           onDelete={setDeleteTarget}
+          onAnular={(compra) => void handleAnular(compra)}
+          anulandoId={anulandoId}
         />
       )}
 

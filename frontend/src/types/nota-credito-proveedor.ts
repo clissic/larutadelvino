@@ -133,6 +133,4 @@ export function formatMoneda(value: number): string {
   }).format(value);
 }
 
-export function formatFecha(value: string): string {
-  return new Intl.DateTimeFormat('es-AR').format(new Date(value));
-}
+export { formatFecha } from '../utils/fecha';

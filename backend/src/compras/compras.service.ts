@@ -6,7 +6,10 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import {
+  AccionActividad,
   EstadoCompra,
+  EstadoPago,
+  EntidadActividad,
   Prisma,
   TipoLineaDetalle,
   TipoMovimientoStock,
@@ -15,13 +18,31 @@ import {
   TerceroTipo,
   TipoMovimientoCuenta,
 } from '../generated/prisma/client';
+import { ActividadLogService } from '../common/actividad-log.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { AlertInstantService } from '../notifications/alert-instant.service';
+import { StockAlertService } from '../notifications/stock-alert.service';
+import { ALERTA_TIPOS, type AlertaPayload } from '../notifications/notifications.types';
+import { buildCompraSolicitadaAlertPayload } from '../notifications/compra-solicitada-email.util';
+import { buildCompraRecibidaAlertPayload } from '../notifications/compra-recibida-email.util';
 import {
   calcularCreditoNotasAplicable,
   calcularTotalesDocumento,
-  cantidadMovimientoCompra,
 } from '../common/detalle-linea.utils';
+import {
+  calcularStockMercaderiaPorProducto,
+  validarDiferenciasRecepcionStock,
+  type CompraDiferenciaStockInput,
+} from './compra-recepcion-stock.util';
 import { validateDetallesCompra } from '../common/detalle-linea.validation';
+import { withAudit, withUpdatedBy } from '../common/audit.utils';
+import { DocumentoSecuenciaService } from '../common/documento-secuencia.service';
+import { TIPOS_SECUENCIA } from '../common/documento-secuencia.constants';
+import { lineasStockAnulacionCompra } from './compra-anulacion.util';
+import {
+  lineasStockAnulacionVentaHistorica,
+  lineasStockVentaHistorica,
+} from './compra-historica-stock.util';
 import { compraSelect, mapCompra, type CompraRaw } from './compras.mapper';
 import {
   CompraDetalleDto,
@@ -34,7 +55,11 @@ import {
 export class ComprasService {
   constructor(
     private readonly prisma: PrismaService,
+    private readonly actividadLog: ActividadLogService,
     private readonly configService: ConfigService,
+    private readonly alertInstantService: AlertInstantService,
+    private readonly stockAlertService: StockAlertService,
+    private readonly documentoSecuenciaService: DocumentoSecuenciaService,
   ) {}
 
   async findAll() {
@@ -59,19 +84,69 @@ export class ComprasService {
     return mapCompra(compra);
   }
 
-  async create(dto: CreateCompraDto) {
+  async create(dto: CreateCompraDto, userId?: string) {
     await this.ensureProveedor(dto.proveedorId);
     await this.ensureUbicacion(dto.ubicacionDestinoId);
     await this.ensureProductos(dto.detalles);
+
+    const esHistorica = dto.compraHistorica === true;
+    const usarCredito = esHistorica ? false : (dto.usarCredito ?? true);
 
     const { totales, creditoAplicado } = await this.calcularTotalesCompra(
       dto.proveedorId,
       dto.detalles,
       dto.descuento ?? 0,
       dto.descuentoPorcentaje ?? 0,
-      dto.usarCredito ?? true,
+      usarCredito,
     );
-    const numero = await this.generateNumero();
+    const numero = await this.documentoSecuenciaService.siguienteNumero(
+      TIPOS_SECUENCIA.COMPRA,
+    );
+
+    const fechaCompra = new Date(dto.fecha);
+
+    if (esHistorica) {
+      const compra = await this.prisma.$transaction(async (tx) => {
+        const compraDb = await tx.compra.create({
+          data: {
+            numero,
+            proveedorId: dto.proveedorId,
+            ubicacionDestinoId: dto.ubicacionDestinoId,
+            fecha: fechaCompra,
+            fechaRecepcion: fechaCompra,
+            estado: EstadoCompra.RECIBIDA,
+            estadoPago: EstadoPago.PAGADO,
+            esHistorica: true,
+            subtotal: totales.subtotal,
+            descuento: totales.descuento,
+            descuentoPorcentaje: totales.descuentoPorcentaje,
+            creditoAplicado: 0,
+            total: totales.total,
+            observaciones: dto.observaciones?.trim() || null,
+            ...withAudit(userId),
+            detalles: {
+              create: totales.lineas,
+            },
+          },
+          select: compraSelect,
+        });
+
+        await this.impactarStockRecepcion(tx, compraDb, userId);
+        await this.impactarStockVentaHistorica(tx, compraDb, userId);
+
+        return compraDb;
+      });
+
+      void this.actividadLog.registrarDesdeUsuario(userId, {
+        accion: AccionActividad.CREAR,
+        entidad: EntidadActividad.COMPRA,
+        entidadId: compra.id,
+        referencia: compra.numero,
+        detalle: `Compra histórica ${compra.numero} por ${Number(compra.total).toFixed(2)}`,
+      });
+
+      return mapCompra(compra);
+    }
 
     const compra = await this.prisma.compra.create({
       data: {
@@ -86,6 +161,7 @@ export class ComprasService {
         creditoAplicado,
         total: totales.total,
         observaciones: dto.observaciones?.trim() || null,
+        ...withAudit(userId),
         detalles: {
           create: totales.lineas,
         },
@@ -93,17 +169,34 @@ export class ComprasService {
       select: compraSelect,
     });
 
+    void this.actividadLog.registrarDesdeUsuario(userId, {
+      accion: AccionActividad.CREAR,
+      entidad: EntidadActividad.COMPRA,
+      entidadId: compra.id,
+      referencia: compra.numero,
+      detalle: `Compra creada ${compra.numero} por ${Number(compra.total).toFixed(2)}`,
+    });
+
     return mapCompra(compra);
   }
 
-  async update(id: string, dto: UpdateCompraDto) {
+  async update(id: string, dto: UpdateCompraDto, userId?: string) {
     const compra = await this.findOne(id);
 
-    if (compra.estado !== EstadoCompra.BORRADOR) {
-      throw new ConflictException('Solo se pueden editar compras en borrador');
+    if (
+      compra.estado !== EstadoCompra.BORRADOR &&
+      compra.estado !== EstadoCompra.SOLICITADA &&
+      compra.estado !== EstadoCompra.RECIBIDA &&
+      compra.estado !== EstadoCompra.CANCELADA
+    ) {
+      throw new ConflictException(
+        'Solo se pueden editar compras en borrador, solicitadas, recibidas o canceladas',
+      );
     }
 
     const proveedorId = dto.proveedorId ?? compra.proveedorId;
+    const ubicacionDestinoId =
+      dto.ubicacionDestinoId ?? compra.ubicacionDestinoId;
 
     if (dto.proveedorId) {
       await this.ensureProveedor(dto.proveedorId);
@@ -127,19 +220,116 @@ export class ComprasService {
       tipoLinea: d.tipoLinea,
     }));
 
-    const usarCredito =
-      dto.usarCredito ??
-      (compra.creditoNotas !== undefined && compra.creditoNotas > 0);
+    let totales: Awaited<
+      ReturnType<typeof this.calcularTotalesCompra>
+    >['totales'];
+    let creditoAplicado: number;
 
-    const { totales, creditoAplicado } = await this.calcularTotalesCompra(
-      proveedorId,
-      detalles,
-      descuento,
-      descuentoPorcentaje,
-      usarCredito,
-    );
+    if (
+      compra.estado === EstadoCompra.RECIBIDA ||
+      compra.estado === EstadoCompra.CANCELADA
+    ) {
+      // Crédito NC ya definido en el documento; no se recalcula contra saldo disponible.
+      const iva = this.configService.get<number>('impuestos.iva', 22);
+      creditoAplicado = compra.esHistorica ? 0 : (compra.creditoNotas ?? 0);
+      totales = calcularTotalesDocumento(
+        detalles,
+        descuento,
+        descuentoPorcentaje,
+        iva,
+        creditoAplicado,
+      );
+    } else {
+      const usarCredito =
+        dto.usarCredito ??
+        (compra.creditoNotas !== undefined && compra.creditoNotas > 0);
+      const calculado = await this.calcularTotalesCompra(
+        proveedorId,
+        detalles,
+        descuento,
+        descuentoPorcentaje,
+        usarCredito,
+      );
+      totales = calculado.totales;
+      creditoAplicado = calculado.creditoAplicado;
+    }
 
+    const fechaCompra = dto.fecha ? new Date(dto.fecha) : undefined;
+
+    if (compra.estado === EstadoCompra.RECIBIDA) {
+      const compraDbPrevia = await this.prisma.compra.findUniqueOrThrow({
+        where: { id },
+        select: compraSelect,
+      });
+
+      await this.validarStockParaRevertirRecepcion(compraDbPrevia);
+
+      const updated = await this.prisma.$transaction(async (tx) => {
+        await this.revertirImpactoRecepcion(tx, compraDbPrevia, userId);
+
+        if (dto.detalles) {
+          await tx.compraDetalle.deleteMany({ where: { compraId: id } });
+        }
+
+        await tx.compra.update({
+          where: { id },
+          data: {
+            proveedorId,
+            ubicacionDestinoId,
+            fecha: fechaCompra,
+            ...(compra.esHistorica && fechaCompra
+              ? { fechaRecepcion: fechaCompra }
+              : {}),
+            subtotal: totales.subtotal,
+            descuento: totales.descuento,
+            descuentoPorcentaje: totales.descuentoPorcentaje,
+            creditoAplicado,
+            total: totales.total,
+            observaciones:
+              dto.observaciones !== undefined
+                ? dto.observaciones?.trim() || null
+                : undefined,
+            ...withUpdatedBy(userId),
+            ...(dto.detalles
+              ? {
+                  detalles: {
+                    create: totales.lineas,
+                  },
+                }
+              : {}),
+          },
+        });
+
+        const compraDb = await tx.compra.findUniqueOrThrow({
+          where: { id },
+          select: compraSelect,
+        });
+
+        await this.aplicarImpactoRecepcion(tx, compraDb, userId);
+        return compraDb;
+      });
+
+      void this.actividadLog.registrarDesdeUsuario(userId, {
+        accion: AccionActividad.MODIFICAR,
+        entidad: EntidadActividad.COMPRA,
+        entidadId: updated.id,
+        referencia: updated.numero,
+        detalle: `Compra recibida actualizada ${updated.numero} por ${Number(updated.total).toFixed(2)}`,
+      });
+
+      return mapCompra(updated);
+    }
+
+    // BORRADOR, SOLICITADA o CANCELADA: actualización de cabecera/líneas sin impacto de recepción.
     const updated = await this.prisma.$transaction(async (tx) => {
+      if (compra.estado === EstadoCompra.SOLICITADA) {
+        await this.revertirCreditoProveedor(
+          tx,
+          compra.proveedorId,
+          compra.creditoNotas ?? 0,
+        );
+      }
+
       if (dto.detalles) {
         await tx.compraDetalle.deleteMany({ where: { compraId: id } });
       }
@@ -149,7 +339,12 @@ export class ComprasService {
         data: {
           proveedorId: dto.proveedorId,
           ubicacionDestinoId: dto.ubicacionDestinoId,
-          fecha: dto.fecha ? new Date(dto.fecha) : undefined,
+          fecha: fechaCompra,
+          ...(compra.estado === EstadoCompra.CANCELADA &&
+          compra.esHistorica &&
+          fechaCompra
+            ? { fechaRecepcion: fechaCompra }
+            : {}),
           subtotal: totales.subtotal,
           descuento: totales.descuento,
           descuentoPorcentaje: totales.descuentoPorcentaje,
@@ -159,6 +354,7 @@ export class ComprasService {
             dto.observaciones !== undefined
               ? dto.observaciones?.trim() || null
               : undefined,
+          ...withUpdatedBy(userId),
           ...(dto.detalles
             ? {
                 detalles: {
@@ -169,16 +365,93 @@ export class ComprasService {
         },
       });
 
+      if (compra.estado === EstadoCompra.SOLICITADA) {
+        await this.aplicarCreditoProveedor(tx, proveedorId, creditoAplicado);
+      }
+
       return tx.compra.findUniqueOrThrow({
         where: { id },
         select: compraSelect,
       });
     });
 
+    void this.actividadLog.registrarDesdeUsuario(userId, {
+      accion: AccionActividad.MODIFICAR,
+      entidad: EntidadActividad.COMPRA,
+      entidadId: updated.id,
+      referencia: updated.numero,
+      detalle: `Compra actualizada ${updated.numero} por ${Number(updated.total).toFixed(2)}`,
+    });
+
     return mapCompra(updated);
   }
 
-  async solicitar(id: string) {
+  async restaurarRecibida(id: string, userId?: string) {
+    const compra = await this.findOne(id);
+
+    if (compra.estado !== EstadoCompra.CANCELADA) {
+      throw new ConflictException(
+        'Solo se pueden restaurar como recibidas las compras canceladas',
+      );
+    }
+
+    if (compra.detalles.length === 0) {
+      throw new BadRequestException(
+        'La compra debe tener al menos un producto para restaurarla como recibida',
+      );
+    }
+
+    const fueRecibidaAntes = compra.fechaRecepcion != null;
+    const creditoAplicado = compra.esHistorica ? 0 : (compra.creditoNotas ?? 0);
+
+    const restaurada = await this.prisma.$transaction(async (tx) => {
+      // Si se canceló antes de recibir, el crédito NC fue revertido (o nunca consumido).
+      // Si se anuló estando recibida, el crédito ya quedó consumido y no se vuelve a descontar.
+      if (!fueRecibidaAntes && creditoAplicado > 0 && !compra.esHistorica) {
+        await this.aplicarCreditoProveedor(
+          tx,
+          compra.proveedorId,
+          creditoAplicado,
+        );
+      }
+
+      const fechaRecepcion = compra.fechaRecepcion
+        ? new Date(compra.fechaRecepcion)
+        : new Date(compra.fecha);
+
+      await tx.compra.update({
+        where: { id },
+        data: {
+          estado: EstadoCompra.RECIBIDA,
+          fechaRecepcion,
+          estadoPago: compra.esHistorica
+            ? EstadoPago.PAGADO
+            : undefined,
+          ...withUpdatedBy(userId),
+        },
+      });
+
+      const compraDb = await tx.compra.findUniqueOrThrow({
+        where: { id },
+        select: compraSelect,
+      });
+
+      await this.aplicarImpactoRecepcion(tx, compraDb, userId);
+      return compraDb;
+    });
+
+    void this.actividadLog.registrarDesdeUsuario(userId, {
+      accion: AccionActividad.RECIBIR,
+      entidad: EntidadActividad.COMPRA,
+      entidadId: restaurada.id,
+      referencia: restaurada.numero,
+      detalle: `Compra cancelada restaurada como recibida ${restaurada.numero} por ${Number(restaurada.total).toFixed(2)}`,
+    });
+
+    return mapCompra(restaurada);
+  }
+
+  async solicitar(id: string, userId?: string) {
     const compra = await this.findOne(id);
 
     if (compra.estado !== EstadoCompra.BORRADOR) {
@@ -203,10 +476,27 @@ export class ComprasService {
       });
     });
 
-    return mapCompra(solicitada);
+    const mapped = mapCompra(solicitada);
+    const iva = this.configService.get<number>('impuestos.iva', 22);
+
+    void this.alertInstantService.send(
+      ALERTA_TIPOS.COMPRA_SOLICITADA,
+      buildCompraSolicitadaAlertPayload(mapped, iva) as unknown as AlertaPayload,
+      mapped.id,
+    );
+
+    void this.actividadLog.registrarDesdeUsuario(userId, {
+      accion: AccionActividad.SOLICITAR,
+      entidad: EntidadActividad.COMPRA,
+      entidadId: mapped.id,
+      referencia: mapped.numero,
+      detalle: `Compra solicitada ${mapped.numero} por ${mapped.total.toFixed(2)}`,
+    });
+
+    return mapped;
   }
 
-  async recibir(id: string, dto: RecibirCompraDto) {
+  async recibir(id: string, dto: RecibirCompraDto, userId?: string) {
     const compra = await this.findOne(id);
 
     if (compra.estado !== EstadoCompra.SOLICITADA) {
@@ -241,11 +531,12 @@ export class ComprasService {
         data: {
           estado: EstadoCompra.RECIBIDA,
           fechaRecepcion,
+          ...withUpdatedBy(userId),
         },
         select: compraSelect,
       });
 
-      await this.impactarStockRecepcion(tx, compraDb);
+      await this.impactarStockRecepcion(tx, compraDb, userId);
 
       const monto = Number(compraDb.total);
       const proveedor = await tx.proveedor.update({
@@ -264,16 +555,59 @@ export class ComprasService {
           referenciaId: compraDb.id,
           monto,
           saldoResultante: Number(proveedor.saldoCuentaCorriente),
+          ...(userId ? { createdById: userId } : {}),
         },
       });
 
       return compraDb;
     });
 
-    return mapCompra(recibida);
-  }
+    const mapped = mapCompra(recibida);
+    const iva = this.configService.get<number>('impuestos.iva', 22);
+    void this.alertInstantService.send(
+      ALERTA_TIPOS.COMPRA_RECIBIDA,
+      buildCompraRecibidaAlertPayload(mapped, iva) as unknown as AlertaPayload,
+      mapped.id,
+    );
 
-  /** @deprecated Usar solicitar + recibir */
+    const diferenciasStock = this.mapDiferenciasStock(recibida.diferencias);
+    const stockPorProducto = calcularStockMercaderiaPorProducto(
+      recibida.detalles.map((detalle) => ({
+        productoId: detalle.productoId,
+        tipoLinea: detalle.tipoLinea,
+        cantidad: Number(detalle.cantidad),
+      })),
+      diferenciasStock,
+    );
+
+    for (const [productoId, cantidadIngresada] of stockPorProducto) {
+      if (cantidadIngresada <= 0) {
+        continue;
+      }
+
+      const cantidadDespues = await this.stockAlertService.getCantidadActual(
+        productoId,
+        recibida.ubicacionDestinoId,
+      );
+      const cantidadAntes = cantidadDespues - cantidadIngresada;
+
+      void this.stockAlertService.checkAfterMovement(
+        productoId,
+        recibida.ubicacionDestinoId,
+        cantidadAntes,
+      );
+    }
+
+    void this.actividadLog.registrarDesdeUsuario(userId, {
+      accion: AccionActividad.RECIBIR,
+      entidad: EntidadActividad.COMPRA,
+      entidadId: recibida.id,
+      referencia: recibida.numero,
+      detalle: `Compra recibida ${recibida.numero} por ${Number(recibida.total).toFixed(2)}`,
+    });
+
+    return mapped;
+  }
   async confirmar(id: string) {
     await this.solicitar(id);
     return this.recibir(id, {});
@@ -320,30 +654,50 @@ export class ComprasService {
     });
   }
 
+  private mapDiferenciasStock(
+    diferencias: CompraRaw['diferencias'],
+  ): CompraDiferenciaStockInput[] {
+    return diferencias.map((diferencia) => ({
+      productoId: diferencia.productoId,
+      cantidad: Number(diferencia.cantidad),
+      motivo: diferencia.motivo,
+    }));
+  }
+
   private async impactarStockRecepcion(
     tx: Prisma.TransactionClient,
     compraDb: CompraRaw,
+    userId?: string,
   ): Promise<void> {
-    for (const detalle of compraDb.detalles) {
-      const factor = cantidadMovimientoCompra(detalle.tipoLinea);
+    const diferenciasStock = this.mapDiferenciasStock(compraDb.diferencias);
+    const detallesStock = compraDb.detalles.map((detalle) => ({
+      productoId: detalle.productoId,
+      tipoLinea: detalle.tipoLinea,
+      cantidad: Number(detalle.cantidad),
+    }));
+    const stockPorProducto = calcularStockMercaderiaPorProducto(
+      detallesStock,
+      diferenciasStock,
+    );
 
-      if (factor !== null) {
-        const cantidadMovimiento =
-          factor === 1 ? detalle.cantidad : detalle.cantidad.mul(-1);
-
+    for (const [productoId, cantidadMovimiento] of stockPorProducto) {
+      if (cantidadMovimiento > 0) {
         await tx.movimientoStock.create({
           data: {
-            productoId: detalle.productoId,
+            productoId,
             ubicacionId: compraDb.ubicacionDestinoId,
             tipo: TipoMovimientoStock.COMPRA,
             cantidad: cantidadMovimiento,
             referenciaId: compraDb.id,
             motivo: `Compra ${compraDb.numero}`,
             fecha: compraDb.fechaRecepcion ?? new Date(),
+            ...(userId ? { createdById: userId } : {}),
           },
         });
       }
+    }
 
+    for (const detalle of compraDb.detalles) {
       if (
         detalle.tipoLinea === TipoLineaDetalle.MERCADERIA ||
         detalle.tipoLinea === TipoLineaDetalle.ENVASE_COMPRADO
@@ -356,6 +710,185 @@ export class ComprasService {
     }
   }
 
+  private async impactarStockVentaHistorica(
+    tx: Prisma.TransactionClient,
+    compraDb: CompraRaw,
+    userId?: string,
+  ): Promise<void> {
+    const diferenciasStock = this.mapDiferenciasStock(compraDb.diferencias);
+    const detallesStock = compraDb.detalles.map((detalle) => ({
+      productoId: detalle.productoId,
+      tipoLinea: detalle.tipoLinea,
+      cantidad: Number(detalle.cantidad),
+    }));
+    const stockPorProducto = lineasStockVentaHistorica(
+      detallesStock,
+      diferenciasStock,
+    );
+    const fecha = compraDb.fechaRecepcion ?? new Date();
+
+    for (const [productoId, cantidadMovimiento] of stockPorProducto) {
+      await tx.movimientoStock.create({
+        data: {
+          productoId,
+          ubicacionId: compraDb.ubicacionDestinoId,
+          tipo: TipoMovimientoStock.VENTA,
+          cantidad: cantidadMovimiento,
+          referenciaId: compraDb.id,
+          motivo: `Compra histórica ${compraDb.numero} (stock ya vendido)`,
+          fecha,
+          ...(userId ? { createdById: userId } : {}),
+        },
+      });
+    }
+  }
+
+  private async validarStockParaRevertirRecepcion(
+    compraDb: CompraRaw,
+  ): Promise<void> {
+    if (compraDb.esHistorica) {
+      return;
+    }
+
+    const diferenciasStock = this.mapDiferenciasStock(compraDb.diferencias);
+    const detallesStock = compraDb.detalles.map((detalle) => ({
+      productoId: detalle.productoId,
+      tipoLinea: detalle.tipoLinea,
+      cantidad: Number(detalle.cantidad),
+    }));
+    const stockPorProducto = lineasStockAnulacionCompra(
+      detallesStock,
+      diferenciasStock,
+    );
+
+    for (const [productoId, cantidad] of stockPorProducto) {
+      const disponible = await this.stockAlertService.getCantidadActual(
+        productoId,
+        compraDb.ubicacionDestinoId,
+      );
+      if (disponible + cantidad < -0.001) {
+        throw new ConflictException(
+          `Stock insuficiente para revertir la compra en el producto ${productoId}`,
+        );
+      }
+    }
+  }
+
+  private async revertirImpactoRecepcion(
+    tx: Prisma.TransactionClient,
+    compraDb: CompraRaw,
+    userId?: string,
+  ): Promise<void> {
+    const diferenciasStock = this.mapDiferenciasStock(compraDb.diferencias);
+    const detallesStock = compraDb.detalles.map((detalle) => ({
+      productoId: detalle.productoId,
+      tipoLinea: detalle.tipoLinea,
+      cantidad: Number(detalle.cantidad),
+    }));
+    const stockPorProducto = lineasStockAnulacionCompra(
+      detallesStock,
+      diferenciasStock,
+    );
+    const stockVentaPorProducto = lineasStockAnulacionVentaHistorica(
+      detallesStock,
+      diferenciasStock,
+    );
+    const fecha = new Date();
+
+    for (const [productoId, cantidad] of stockPorProducto) {
+      await tx.movimientoStock.create({
+        data: {
+          productoId,
+          ubicacionId: compraDb.ubicacionDestinoId,
+          tipo: TipoMovimientoStock.COMPRA,
+          cantidad,
+          referenciaId: compraDb.id,
+          motivo: `Ajuste por modificación compra ${compraDb.numero}`,
+          fecha,
+          ...(userId ? { createdById: userId } : {}),
+        },
+      });
+    }
+
+    if (compraDb.esHistorica) {
+      for (const [productoId, cantidad] of stockVentaPorProducto) {
+        await tx.movimientoStock.create({
+          data: {
+            productoId,
+            ubicacionId: compraDb.ubicacionDestinoId,
+            tipo: TipoMovimientoStock.VENTA,
+            cantidad,
+            referenciaId: compraDb.id,
+            motivo: `Ajuste por modificación compra histórica ${compraDb.numero}`,
+            fecha,
+            ...(userId ? { createdById: userId } : {}),
+          },
+        });
+      }
+      return;
+    }
+
+    const monto = Number(compraDb.total);
+    const proveedor = await tx.proveedor.findUniqueOrThrow({
+      where: { id: compraDb.proveedorId },
+    });
+    const nuevoSaldo = Number(proveedor.saldoCuentaCorriente) - monto;
+
+    await tx.movimientoCuentaCorriente.create({
+      data: {
+        terceroTipo: TerceroTipo.PROVEEDOR,
+        proveedorId: compraDb.proveedorId,
+        fecha,
+        tipoMovimiento: TipoMovimientoCuenta.HABER,
+        concepto: ConceptoCuentaCorriente.COMPRA,
+        referenciaTipo: ReferenciaCuentaCorriente.COMPRA,
+        referenciaId: compraDb.id,
+        monto,
+        saldoResultante: nuevoSaldo,
+        ...(userId ? { createdById: userId } : {}),
+      },
+    });
+
+    await tx.proveedor.update({
+      where: { id: compraDb.proveedorId },
+      data: { saldoCuentaCorriente: nuevoSaldo },
+    });
+  }
+
+  private async aplicarImpactoRecepcion(
+    tx: Prisma.TransactionClient,
+    compraDb: CompraRaw,
+    userId?: string,
+  ): Promise<void> {
+    await this.impactarStockRecepcion(tx, compraDb, userId);
+
+    if (compraDb.esHistorica) {
+      await this.impactarStockVentaHistorica(tx, compraDb, userId);
+      return;
+    }
+
+    const monto = Number(compraDb.total);
+    const proveedor = await tx.proveedor.update({
+      where: { id: compraDb.proveedorId },
+      data: { saldoCuentaCorriente: { increment: monto } },
+    });
+
+    await tx.movimientoCuentaCorriente.create({
+      data: {
+        terceroTipo: TerceroTipo.PROVEEDOR,
+        proveedorId: compraDb.proveedorId,
+        fecha: compraDb.fechaRecepcion ?? new Date(),
+        tipoMovimiento: TipoMovimientoCuenta.DEBE,
+        concepto: ConceptoCuentaCorriente.COMPRA,
+        referenciaTipo: ReferenciaCuentaCorriente.COMPRA,
+        referenciaId: compraDb.id,
+        monto,
+        saldoResultante: Number(proveedor.saldoCuentaCorriente),
+        ...(userId ? { createdById: userId } : {}),
+      },
+    });
+  }
+
   private async ensureDiferenciasValidas(
     compra: Awaited<ReturnType<typeof this.findOne>>,
     diferencias: RecibirCompraDto['diferencias'],
@@ -364,20 +897,25 @@ export class ComprasService {
       return;
     }
 
-    const productoIdsPedido = new Set(
-      compra.detalles.map((detalle) => detalle.productoId),
+    const error = validarDiferenciasRecepcionStock(
+      compra.detalles.map((detalle) => ({
+        productoId: detalle.productoId,
+        tipoLinea: detalle.tipoLinea,
+        cantidad: detalle.cantidad,
+      })),
+      diferencias.map((diferencia) => ({
+        productoId: diferencia.productoId,
+        cantidad: diferencia.cantidad,
+        motivo: diferencia.motivo,
+      })),
     );
 
-    for (const diferencia of diferencias) {
-      if (!productoIdsPedido.has(diferencia.productoId)) {
-        throw new BadRequestException(
-          'Las diferencias solo pueden referirse a productos del pedido',
-        );
-      }
+    if (error) {
+      throw new BadRequestException(error);
     }
   }
 
-  async cancelar(id: string) {
+  async cancelar(id: string, userId?: string) {
     const compra = await this.findOne(id);
 
     if (
@@ -400,9 +938,155 @@ export class ComprasService {
 
       return tx.compra.update({
         where: { id },
-        data: { estado: EstadoCompra.CANCELADA },
+        data: {
+          estado: EstadoCompra.CANCELADA,
+          ...withUpdatedBy(userId),
+        },
         select: compraSelect,
       });
+    });
+
+    const mapped = mapCompra(cancelada);
+    void this.alertInstantService.send(
+      ALERTA_TIPOS.COMPRA_CANCELADA,
+      {
+        numero: mapped.numero,
+        proveedorNombre: mapped.proveedorNombre,
+        total: mapped.total,
+        detalle: `Compra cancelada (estado previo: ${compra.estado})`,
+      },
+      mapped.id,
+    );
+
+    void this.actividadLog.registrarDesdeUsuario(userId, {
+      accion: AccionActividad.CANCELAR,
+      entidad: EntidadActividad.COMPRA,
+      entidadId: mapped.id,
+      referencia: mapped.numero,
+      detalle: `Compra cancelada ${mapped.numero} por ${mapped.total.toFixed(2)}`,
+    });
+
+    return mapped;
+  }
+
+  async anularRecibida(id: string, userId?: string) {
+    const compra = await this.findOne(id);
+
+    if (compra.estado !== EstadoCompra.RECIBIDA) {
+      throw new ConflictException(
+        'Solo se pueden anular compras recibidas',
+      );
+    }
+
+    const compraDb = await this.prisma.compra.findUniqueOrThrow({
+      where: { id },
+      select: compraSelect,
+    });
+
+    const diferenciasStock = this.mapDiferenciasStock(compraDb.diferencias);
+    const detallesStock = compraDb.detalles.map((detalle) => ({
+      productoId: detalle.productoId,
+      tipoLinea: detalle.tipoLinea,
+      cantidad: Number(detalle.cantidad),
+    }));
+    const stockPorProducto = lineasStockAnulacionCompra(
+      detallesStock,
+      diferenciasStock,
+    );
+    const stockVentaPorProducto = lineasStockAnulacionVentaHistorica(
+      detallesStock,
+      diferenciasStock,
+    );
+
+    if (!compraDb.esHistorica) {
+      for (const [productoId, cantidad] of stockPorProducto) {
+        const disponible = await this.stockAlertService.getCantidadActual(
+          productoId,
+          compra.ubicacionDestinoId,
+        );
+        if (disponible + cantidad < -0.001) {
+          throw new ConflictException(
+            `Stock insuficiente para revertir la compra en el producto ${productoId}`,
+          );
+        }
+      }
+    }
+
+    const cancelada = await this.prisma.$transaction(async (tx) => {
+      for (const [productoId, cantidad] of stockPorProducto) {
+        await tx.movimientoStock.create({
+          data: {
+            productoId,
+            ubicacionId: compra.ubicacionDestinoId,
+            tipo: TipoMovimientoStock.COMPRA,
+            cantidad,
+            referenciaId: id,
+            motivo: `Anulación compra ${compra.numero}`,
+            fecha: new Date(),
+            ...(userId ? { createdById: userId } : {}),
+          },
+        });
+      }
+
+      if (compraDb.esHistorica) {
+        for (const [productoId, cantidad] of stockVentaPorProducto) {
+          await tx.movimientoStock.create({
+            data: {
+              productoId,
+              ubicacionId: compra.ubicacionDestinoId,
+              tipo: TipoMovimientoStock.VENTA,
+              cantidad,
+              referenciaId: id,
+              motivo: `Anulación compra histórica ${compra.numero}`,
+              fecha: new Date(),
+              ...(userId ? { createdById: userId } : {}),
+            },
+          });
+        }
+      } else {
+        const proveedor = await tx.proveedor.findUniqueOrThrow({
+          where: { id: compra.proveedorId },
+        });
+
+        const nuevoSaldo =
+          Number(proveedor.saldoCuentaCorriente) - compra.total;
+
+        await tx.movimientoCuentaCorriente.create({
+          data: {
+            terceroTipo: TerceroTipo.PROVEEDOR,
+            proveedorId: compra.proveedorId,
+            tipoMovimiento: TipoMovimientoCuenta.HABER,
+            concepto: ConceptoCuentaCorriente.COMPRA,
+            referenciaTipo: ReferenciaCuentaCorriente.COMPRA,
+            referenciaId: id,
+            monto: compra.total,
+            saldoResultante: nuevoSaldo,
+            ...(userId ? { createdById: userId } : {}),
+          },
+        });
+
+        await tx.proveedor.update({
+          where: { id: compra.proveedorId },
+          data: { saldoCuentaCorriente: nuevoSaldo },
+        });
+      }
+
+      return tx.compra.update({
+        where: { id },
+        data: {
+          estado: EstadoCompra.CANCELADA,
+          ...withUpdatedBy(userId),
+        },
+        select: compraSelect,
+      });
+    });
+
+    void this.actividadLog.registrarDesdeUsuario(userId, {
+      accion: AccionActividad.ANULAR,
+      entidad: EntidadActividad.COMPRA,
+      entidadId: cancelada.id,
+      referencia: cancelada.numero,
+      detalle: `Compra anulada ${cancelada.numero} por ${Number(cancelada.total).toFixed(2)}`,
     });
 
     return mapCompra(cancelada);
@@ -483,11 +1167,6 @@ export class ComprasService {
     );
 
     return { totales, creditoAplicado };
-  }
-
-  private async generateNumero(): Promise<string> {
-    const total = await this.prisma.compra.count();
-    return `COM-${String(total + 1).padStart(4, '0')}`;
   }
 
   private async ensureProveedor(proveedorId: string): Promise<void> {

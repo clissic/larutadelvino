@@ -1,10 +1,31 @@
 import type { Producto } from '../services/productos.service';
 
+/** Presentaciones con envase registrado (1 L, 1,5 L, 2 L). */
+export const PRESENTACIONES_ENVASE_RETORNABLE = [
+  'BOT_1L',
+  'BOT_1_5L',
+  'BOT_2L',
+] as const;
+
+export type PresentacionEnvaseRetornable =
+  (typeof PRESENTACIONES_ENVASE_RETORNABLE)[number];
+
+export function esPresentacionConEnvaseRetornable(
+  presentacion: string | null | undefined,
+): presentacion is PresentacionEnvaseRetornable {
+  return (
+    !!presentacion &&
+    (PRESENTACIONES_ENVASE_RETORNABLE as readonly string[]).includes(
+      presentacion,
+    )
+  );
+}
+
 export function findEnvaseRetornablePorPresentacion(
   envases: Producto[],
   presentacion: string | null | undefined,
 ): Producto | undefined {
-  if (!presentacion) {
+  if (!presentacion || !esPresentacionConEnvaseRetornable(presentacion)) {
     return undefined;
   }
 
@@ -24,7 +45,7 @@ export function findEnvaseRetornableCompraPorPresentacion(
   envases: Producto[],
   presentacion: string | null | undefined,
 ): Producto | undefined {
-  if (!presentacion) {
+  if (!presentacion || !esPresentacionConEnvaseRetornable(presentacion)) {
     return undefined;
   }
 
@@ -42,9 +63,9 @@ export function getPrecioCompraEnvase(envase: Producto | undefined): number {
 
 export function tieneEnvaseRetornable(
   envases: Producto[],
-  producto: Pick<Producto, 'presentacion'> | undefined,
+  producto: Pick<Producto, 'presentacion' | 'envaseRetornable'> | undefined,
 ): boolean {
-  if (!producto) {
+  if (!producto || producto.envaseRetornable === false) {
     return false;
   }
 
@@ -80,9 +101,13 @@ export function calcularEnvasesCompradosDesdeMercaderia(
     }
 
     const producto = mercaderia.find((item) => item.id === linea.productoId);
+    if (!producto || producto.envaseRetornable === false) {
+      continue;
+    }
+
     const envase = findEnvaseRetornableCompraPorPresentacion(
       envases,
-      producto?.presentacion,
+      producto.presentacion,
     );
 
     if (!envase) {
@@ -126,9 +151,13 @@ export function calcularEnvasesVendidosDesdeMercaderia(
     }
 
     const producto = mercaderia.find((item) => item.id === linea.productoId);
+    if (!producto || producto.envaseRetornable === false) {
+      continue;
+    }
+
     const envase = findEnvaseRetornablePorPresentacion(
       envases,
-      producto?.presentacion,
+      producto.presentacion,
     );
 
     if (!envase) {
@@ -179,9 +208,9 @@ function formatProductoSortKey(producto: Producto): string {
 
 export function tieneEnvaseRetornableCompra(
   envases: Producto[],
-  producto: Pick<Producto, 'presentacion'> | undefined,
+  producto: Pick<Producto, 'presentacion' | 'envaseRetornable'> | undefined,
 ): boolean {
-  if (!producto) {
+  if (!producto || producto.envaseRetornable === false) {
     return false;
   }
 

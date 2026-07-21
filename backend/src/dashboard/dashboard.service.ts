@@ -110,7 +110,7 @@ export class DashboardService {
       catalogMargin,
     ] = await Promise.all([
       this.getVentaMetrics(ventaWhere, period),
-      this.getDetallesMes(ventaWhere),
+      this.getDetallesMes(ventaWhere, period),
       this.grossProfitService.calculateGrossProfit(ventaWhere),
       this.getAccountsReceivable(),
       this.getStockMetrics(),
@@ -317,7 +317,7 @@ export class DashboardService {
     ventaWhere: Prisma.VentaWhereInput,
     period: PeriodRange,
   ) {
-    const [aggregate, porFecha] = await Promise.all([
+    const [aggregate, porFecha, historicas] = await Promise.all([
       this.prisma.venta.aggregate({
         where: ventaWhere,
         _sum: { total: true },
@@ -330,6 +330,10 @@ export class DashboardService {
         _count: true,
         orderBy: { fecha: 'asc' },
       }),
+      this.grossProfitService.getHistoricasSalesInRange(
+        period.desde,
+        period.hasta,
+      ),
     ]);
 
     const totalsByDay = new Map<
@@ -345,6 +349,13 @@ export class DashboardService {
       });
     }
 
+    for (const [key, values] of historicas.byDay) {
+      const existing = totalsByDay.get(key) ?? { total: 0, orders: 0 };
+      existing.total += values.total;
+      existing.orders += values.count;
+      totalsByDay.set(key, existing);
+    }
+
     const salesByDay: SalesByDayItem[] = [];
 
     for (let day = 1; day <= period.daysInMonth; day += 1) {
@@ -355,45 +366,80 @@ export class DashboardService {
       salesByDay.push({
         date: dateKey,
         day,
-        total: values.total,
+        total: this.roundMoney(values.total),
         orders: values.orders,
       });
     }
 
     return {
-      salesCurrentMonth: Number(aggregate._sum.total ?? 0),
-      ordersCurrentMonth: aggregate._count,
+      salesCurrentMonth: this.roundMoney(
+        Number(aggregate._sum.total ?? 0) + historicas.salesTotal,
+      ),
+      ordersCurrentMonth: aggregate._count + historicas.count,
       salesByDay,
     };
   }
 
   private async getDetallesMes(
     ventaWhere: Prisma.VentaWhereInput,
+    period: PeriodRange,
   ): Promise<DetalleMesRow[]> {
-    return this.prisma.ventaDetalle.findMany({
-      where: {
-        venta: ventaWhere,
-        tipoLinea: TipoLineaDetalle.MERCADERIA,
-      },
-      select: {
-        productoId: true,
-        cantidad: true,
-        subtotal: true,
-        producto: {
-          select: {
-            codigo: true,
-            linea: true,
-            descripcion: true,
-            presentacion: true,
-            precioCompra: true,
-            categoriaId: true,
-            categoria: {
-              select: { id: true, nombre: true },
+    const [detallesVenta, detallesHistoricas] = await Promise.all([
+      this.prisma.ventaDetalle.findMany({
+        where: {
+          venta: ventaWhere,
+          tipoLinea: TipoLineaDetalle.MERCADERIA,
+        },
+        select: {
+          productoId: true,
+          cantidad: true,
+          subtotal: true,
+          producto: {
+            select: {
+              codigo: true,
+              linea: true,
+              descripcion: true,
+              presentacion: true,
+              precioCompra: true,
+              categoriaId: true,
+              categoria: {
+                select: { id: true, nombre: true },
+              },
             },
           },
         },
-      },
-    });
+      }),
+      this.prisma.compraDetalle.findMany({
+        where: {
+          tipoLinea: TipoLineaDetalle.MERCADERIA,
+          compra: {
+            esHistorica: true,
+            estado: EstadoCompra.RECIBIDA,
+            fechaRecepcion: { gte: period.desde, lte: period.hasta },
+          },
+        },
+        select: {
+          productoId: true,
+          cantidad: true,
+          subtotal: true,
+          producto: {
+            select: {
+              codigo: true,
+              linea: true,
+              descripcion: true,
+              presentacion: true,
+              precioCompra: true,
+              categoriaId: true,
+              categoria: {
+                select: { id: true, nombre: true },
+              },
+            },
+          },
+        },
+      }),
+    ]);
+
+    return [...detallesVenta, ...detallesHistoricas];
   }
 
   private aggregateDetallesMes(detalles: DetalleMesRow[]) {
@@ -1530,12 +1576,21 @@ export class DashboardService {
       }
 
       if (snapshot) {
+        const historicas = await this.grossProfitService.getHistoricasSalesInRange(
+          range.desde,
+          range.hasta,
+        );
+
         history.push({
           mes: range.mes,
           anio: range.anio,
           label: this.formatMonthLabel(range.mes, range.anio),
-          salesTotal: Number(snapshot.ventasTotal),
-          grossProfit: Number(snapshot.gananciaBruta),
+          salesTotal: this.roundMoney(
+            Number(snapshot.ventasTotal) + historicas.salesTotal,
+          ),
+          grossProfit: this.roundMoney(
+            Number(snapshot.gananciaBruta) + historicas.grossProfit,
+          ),
           accountsReceivable: Number(snapshot.cuentasPorCobrar),
           isCurrentMonth: false,
         });
@@ -1601,16 +1656,25 @@ export class DashboardService {
       };
     }
 
+    const previousPeriod = resolvePeriod(previousMes, previousAnio);
+    const historicasPrevias =
+      await this.grossProfitService.getHistoricasSalesInRange(
+        previousPeriod.desde,
+        previousPeriod.hasta,
+      );
+
     return {
       previousMes,
       previousAnio,
       salesChangePercent: this.calcChangePercent(
         salesTotal,
-        Number(snapshot.ventasTotal),
+        this.roundMoney(Number(snapshot.ventasTotal) + historicasPrevias.salesTotal),
       ),
       profitChangePercent: this.calcChangePercent(
         grossProfit,
-        Number(snapshot.gananciaBruta),
+        this.roundMoney(
+          Number(snapshot.gananciaBruta) + historicasPrevias.grossProfit,
+        ),
       ),
       accountsReceivableChangePercent: this.calcChangePercent(
         accountsReceivable,
@@ -1642,5 +1706,23 @@ export class DashboardService {
 
   private formatDateKey(date: Date): string {
     return date.toISOString().slice(0, 10);
+  }
+
+  /** Contexto para el resumen diario de alertas por email. */
+  async getAlertDigestContext() {
+    const [stockMetrics, overdueCustomers, accountsPayable, accountsReceivable] =
+      await Promise.all([
+        this.getStockMetrics(),
+        this.getOverdueCustomers(),
+        this.getAccountsPayable(),
+        this.getAccountsReceivable(),
+      ]);
+
+    return {
+      lowStock: stockMetrics.lowStock,
+      overdueCustomers,
+      accountsPayable,
+      accountsReceivable,
+    };
   }
 }

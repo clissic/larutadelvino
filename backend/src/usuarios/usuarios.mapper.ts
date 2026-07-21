@@ -37,4 +37,5 @@ export const ROL_USUARIO_LABELS: Record<RolUsuario, string> = {
   [RolUsuario.ADMIN]: 'Administrador',
   [RolUsuario.USER]: 'Vendedor',
   [RolUsuario.GUEST]: 'Invitado',
+  [RolUsuario.DEV]: 'Desarrollador',
 };

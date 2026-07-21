@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import type { Compra, MedioPago } from '../../types/compra';
 import { formatMoneda, MEDIO_PAGO_OPTIONS } from '../../types/compra';
+import { todayIsoDate } from '../../utils/fecha';
 
 interface RegistrarPagoCompraModalProps {
   show: boolean;
@@ -12,10 +13,6 @@ interface RegistrarPagoCompraModalProps {
     fecha: string;
     observaciones?: string;
   }) => void;
-}
-
-function todayIsoDate(): string {
-  return new Date().toISOString().slice(0, 10);
 }
 
 export function RegistrarPagoCompraModal({

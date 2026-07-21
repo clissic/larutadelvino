@@ -14,6 +14,11 @@ export class AuthController {
     return this.authService.login(dto);
   }
 
+  @Post('logout')
+  logout(@CurrentUser() user: JwtPayload) {
+    return this.authService.logout(user.sub);
+  }
+
   @Get('me')
   getProfile(@CurrentUser() user: JwtPayload) {
     return this.authService.getProfile(user.sub);

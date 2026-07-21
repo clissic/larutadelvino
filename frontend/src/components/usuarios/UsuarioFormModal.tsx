@@ -23,7 +23,7 @@ const EMPTY_FORM: UsuarioFormValues = {
   activo: true,
 };
 
-const ROL_OPTIONS: RolUsuario[] = ['ADMIN', 'USER', 'GUEST'];
+const ROL_OPTIONS: RolUsuario[] = ['ADMIN', 'DEV', 'USER', 'GUEST'];
 
 function toFormValues(usuario?: Usuario | null): UsuarioFormValues {
   if (!usuario) {

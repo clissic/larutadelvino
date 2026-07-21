@@ -52,4 +52,15 @@ export const stockService = {
   createMovimiento(payload: MovimientoPayload): Promise<MovimientoStockItem> {
     return api.post<MovimientoStockItem>('/stock/movimientos', payload);
   },
+
+  updateMovimiento(
+    id: string,
+    payload: MovimientoPayload,
+  ): Promise<MovimientoStockItem> {
+    return api.patch<MovimientoStockItem>(`/stock/movimientos/${id}`, payload);
+  },
+
+  deleteMovimiento(id: string): Promise<{ message: string }> {
+    return api.delete<{ message: string }>(`/stock/movimientos/${id}`);
+  },
 };

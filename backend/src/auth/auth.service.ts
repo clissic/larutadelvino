@@ -4,7 +4,13 @@ import {
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import * as bcrypt from 'bcrypt';
-import { RolUsuario } from '../generated/prisma/client';
+import {
+  AccionActividad,
+  EntidadActividad,
+  RolUsuario,
+} from '../generated/prisma/client';
+import { ActividadLogService } from '../common/actividad-log.service';
+import { buildUsuarioNombre } from '../common/actividad-log.format';
 import { UsersService } from '../users/users.service';
 import { LoginDto } from './dto/auth.dto';
 import { AuthUser, JwtPayload } from './interfaces/jwt-payload.interface';
@@ -14,6 +20,7 @@ export class AuthService {
   constructor(
     private readonly usersService: UsersService,
     private readonly jwtService: JwtService,
+    private readonly actividadLog: ActividadLogService,
   ) {}
 
   async login(dto: LoginDto) {
@@ -29,7 +36,33 @@ export class AuthService {
       throw new UnauthorizedException('Credenciales inválidas');
     }
 
-    return this.buildAuthResponse(user);
+    const response = this.buildAuthResponse(user);
+
+    void this.actividadLog.registrar({
+      usuarioId: user.id,
+      usuarioNombre: buildUsuarioNombre(user.nombre, user.apellido),
+      accion: AccionActividad.LOGIN,
+      entidad: EntidadActividad.SISTEMA,
+      detalle: 'Inicio de sesión',
+    });
+
+    return response;
+  }
+
+  async logout(userId: string): Promise<{ message: string }> {
+    const user = await this.usersService.findById(userId);
+
+    if (user) {
+      void this.actividadLog.registrar({
+        usuarioId: user.id,
+        usuarioNombre: buildUsuarioNombre(user.nombre, user.apellido),
+        accion: AccionActividad.LOGOUT,
+        entidad: EntidadActividad.SISTEMA,
+        detalle: 'Cierre de sesión',
+      });
+    }
+
+    return { message: 'Sesión cerrada' };
   }
 
   async getProfile(userId: string): Promise<AuthUser> {

@@ -27,4 +27,8 @@ export const cobranzasService = {
   getClienteDeuda(clienteId: string): Promise<ClienteDeuda> {
     return api.get<ClienteDeuda>(`/cobranzas/clientes/${clienteId}/deuda`);
   },
+
+  anular(id: string): Promise<Cobranza> {
+    return api.post<Cobranza>(`/cobranzas/${id}/anular`, {});
+  },
 };

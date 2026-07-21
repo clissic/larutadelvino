@@ -125,6 +125,7 @@ export interface Compra {
   descuentoPorcentaje: number;
   total: number;
   estadoPago: EstadoPagoCompra;
+  esHistorica?: boolean;
   observaciones: string | null;
   detalles: CompraDetalle[];
   diferencias: CompraDiferencia[];
@@ -148,6 +149,7 @@ export interface CompraPayload {
   descuentoPorcentaje?: number;
   observaciones?: string;
   usarCredito?: boolean;
+  compraHistorica?: boolean;
   detalles: CompraDetallePayload[];
 }
 
@@ -189,6 +191,4 @@ export function formatMoneda(value: number): string {
   }).format(value);
 }
 
-export function formatFecha(value: string): string {
-  return new Intl.DateTimeFormat('es-AR').format(new Date(value));
-}
+export { formatFecha } from '../utils/fecha';

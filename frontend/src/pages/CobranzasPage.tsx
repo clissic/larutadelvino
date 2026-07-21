@@ -34,6 +34,7 @@ export function CobranzasPage({ embedded = false }: CobranzasPageProps) {
   const [formOpen, setFormOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [detailTarget, setDetailTarget] = useState<Cobranza | null>(null);
+  const [anulandoId, setAnulandoId] = useState<string | null>(null);
 
   const loadCobranzas = useCallback(async (filtroClienteId?: string) => {
     setLoadingCobranzas(true);
@@ -148,6 +149,30 @@ export function CobranzasPage({ embedded = false }: CobranzasPageProps) {
     }
   }
 
+  async function handleAnular(cobranza: Cobranza) {
+    if (
+      !window.confirm(
+        `¿Anular el recibo ${cobranza.numeroRecibo}? Se revertirán los movimientos de cuenta corriente.`,
+      )
+    ) {
+      return;
+    }
+
+    setAnulandoId(cobranza.id);
+    setError(null);
+
+    try {
+      await cobranzasService.anular(cobranza.id);
+      await Promise.all([loadDeuda(clienteId), loadCobranzas(clienteId)]);
+    } catch (err) {
+      setError(
+        err instanceof ApiError ? err.message : 'No se pudo anular el cobro',
+      );
+    } finally {
+      setAnulandoId(null);
+    }
+  }
+
   return (
     <>
       {!embedded ? (
@@ -225,7 +250,13 @@ export function CobranzasPage({ embedded = false }: CobranzasPageProps) {
           </div>
         </div>
       ) : (
-        <CobranzasTable cobranzas={cobranzas} onView={(c) => void handleView(c)} />
+        <CobranzasTable
+          cobranzas={cobranzas}
+          canEdit={canEdit}
+          onView={(c) => void handleView(c)}
+          onAnular={(c) => void handleAnular(c)}
+          anulandoId={anulandoId}
+        />
       )}
 
       <CobranzaFormModal

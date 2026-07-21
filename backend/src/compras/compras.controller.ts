@@ -8,8 +8,9 @@ import {
   Patch,
   Post,
 } from '@nestjs/common';
-import { Roles } from '../auth/decorators/auth.decorators';
+import { CurrentUser, Roles } from '../auth/decorators/auth.decorators';
 import { ROLES_WRITE_CATALOGO } from '../auth/permissions';
+import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
 import { ComprasService } from './compras.service';
 import { CreateCompraDto, RecibirCompraDto, UpdateCompraDto } from './dto/compra.dto';
 
@@ -39,8 +40,11 @@ export class ComprasController {
 
   @Roles(...ROLES_WRITE_CATALOGO)
   @Post()
-  create(@Body() dto: CreateCompraDto) {
-    return this.comprasService.create(dto);
+  create(
+    @Body() dto: CreateCompraDto,
+    @CurrentUser() user: JwtPayload,
+  ) {
+    return this.comprasService.create(dto, user.sub);
   }
 
   @Roles(...ROLES_WRITE_CATALOGO)
@@ -48,8 +52,9 @@ export class ComprasController {
   update(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: UpdateCompraDto,
+    @CurrentUser() user: JwtPayload,
   ) {
-    return this.comprasService.update(id, dto);
+    return this.comprasService.update(id, dto, user.sub);
   }
 
   @Roles(...ROLES_WRITE_CATALOGO)
@@ -60,8 +65,11 @@ export class ComprasController {
 
   @Roles(...ROLES_WRITE_CATALOGO)
   @Post(':id/solicitar')
-  solicitar(@Param('id', ParseUUIDPipe) id: string) {
-    return this.comprasService.solicitar(id);
+  solicitar(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUser() user: JwtPayload,
+  ) {
+    return this.comprasService.solicitar(id, user.sub);
   }
 
   @Roles(...ROLES_WRITE_CATALOGO)
@@ -69,8 +77,9 @@ export class ComprasController {
   recibir(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: RecibirCompraDto,
+    @CurrentUser() user: JwtPayload,
   ) {
-    return this.comprasService.recibir(id, dto);
+    return this.comprasService.recibir(id, dto, user.sub);
   }
 
   @Roles(...ROLES_WRITE_CATALOGO)
@@ -81,7 +90,28 @@ export class ComprasController {
 
   @Roles(...ROLES_WRITE_CATALOGO)
   @Post(':id/cancelar')
-  cancelar(@Param('id', ParseUUIDPipe) id: string) {
-    return this.comprasService.cancelar(id);
+  cancelar(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUser() user: JwtPayload,
+  ) {
+    return this.comprasService.cancelar(id, user.sub);
+  }
+
+  @Roles(...ROLES_WRITE_CATALOGO)
+  @Post(':id/anular')
+  anular(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUser() user: JwtPayload,
+  ) {
+    return this.comprasService.anularRecibida(id, user.sub);
+  }
+
+  @Roles(...ROLES_WRITE_CATALOGO)
+  @Post(':id/restaurar-recibida')
+  restaurarRecibida(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUser() user: JwtPayload,
+  ) {
+    return this.comprasService.restaurarRecibida(id, user.sub);
   }
 }

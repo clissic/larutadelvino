@@ -10,7 +10,7 @@ import {
   type UsuarioPayload,
 } from '../services/usuarios.service';
 
-export function UsuariosPage() {
+export function UsuariosPage({ embedded = false }: { embedded?: boolean }) {
   const { user } = useAuth();
 
   const [usuarios, setUsuarios] = useState<Usuario[]>([]);
@@ -105,15 +105,24 @@ export function UsuariosPage() {
 
   return (
     <>
-      <PageHeader
-        title="Usuarios"
-        description="Administración de usuarios del sistema"
-      >
-        <button type="button" className="btn btn-primary" onClick={openCreate}>
-          <i className="bi bi-plus-lg me-2" />
-          Nuevo usuario
-        </button>
-      </PageHeader>
+      {!embedded ? (
+        <PageHeader
+          title="Usuarios"
+          description="Administración de usuarios del sistema"
+        >
+          <button type="button" className="btn btn-primary" onClick={openCreate}>
+            <i className="bi bi-plus-lg me-2" />
+            Nuevo usuario
+          </button>
+        </PageHeader>
+      ) : (
+        <div className="d-flex justify-content-end mb-3">
+          <button type="button" className="btn btn-primary" onClick={openCreate}>
+            <i className="bi bi-plus-lg me-2" />
+            Nuevo usuario
+          </button>
+        </div>
+      )}
 
       {error ? (
         <div className="alert alert-danger" role="alert">
